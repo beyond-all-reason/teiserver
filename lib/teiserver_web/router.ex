@@ -901,4 +901,16 @@ defmodule TeiserverWeb.Router do
     delete("/asset/game/:id", AssetController, :delete_game)
     post("/asset/game/:id/set_matchmaking", AssetController, :set_game_matchmaking)
   end
+
+  # Hailstorm is used for integration testing of Teiserver. It should _never_
+  # be enabled in a production environment.
+  # Note, if making changes to the hailstorm controller you may need to force this to
+  # true as the live-reload can see it as false on reload
+  if true or Application.compile_env(:teiserver, Teiserver)[:hailstorm] do
+    scope "/hailstorm", TeiserverWeb.Hailstorm do
+      pipe_through(:api)
+      get("/check", AccountController, :check)
+      post("/create_user", AccountController, :create_user)
+    end
+  end
 end
