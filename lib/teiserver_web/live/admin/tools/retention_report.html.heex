@@ -11,8 +11,8 @@
   :if={@connected?}
   for={@form}
   id="retention_form"
-  phx-change="update"
-  phx-submit="fetch"
+  phx-change="validate"
+  phx-submit="update"
   phx-debounce="blur"
 >
   <div class="md:flex-row flex-col flex

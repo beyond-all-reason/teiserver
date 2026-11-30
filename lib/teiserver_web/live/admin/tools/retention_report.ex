@@ -26,7 +26,7 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
   def handle_params(_params, _uri, socket) when is_connected?(socket) do
     changeset =
       {%{}, @form_types}
-      |> validate(prep_params())
+      |> cast(prep_params(), [:start_date, :end_date, :skip0, :date_range])
 
     form = to_form(changeset, as: :retention_form)
     {chart, user_count} = build_chart(form)
@@ -47,7 +47,7 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
   end
 
   @impl LiveView
-  def handle_event("update", %{"retention_form" => retention_form}, socket) do
+  def handle_event("validate", %{"retention_form" => retention_form}, socket) do
     changeset =
       {%{}, @form_types}
       |> validate(retention_form)
@@ -74,7 +74,7 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
     {:noreply, socket |> assign(form: to_form(changeset, as: :retention_form))}
   end
 
-  def handle_event("fetch", _params, socket) do
+  def handle_event("update", _params, socket) do
     form = socket.assigns.form
 
     if form.source.valid? do
@@ -88,7 +88,7 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
   def handle_event("reset-search", _unsigned_params, socket) do
     changeset =
       {%{}, @form_types}
-      |> validate(prep_params())
+      |> cast(prep_params(), [:start_date, :end_date, :skip0, :date_range])
 
     form = to_form(changeset, as: :retention_form)
 
