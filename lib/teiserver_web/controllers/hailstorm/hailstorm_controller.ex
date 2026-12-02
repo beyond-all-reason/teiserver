@@ -6,6 +6,7 @@ defmodule TeiserverWeb.Hailstorm.AccountController do
 
   alias Teiserver.Account
   alias Teiserver.Helper.StringHelper
+  alias Teiserver.Helpers.HailstormHelper
   alias Teiserver.OAuth
   alias Teiserver.OAuth.Tasks.GenToken
 
@@ -56,6 +57,25 @@ defmodule TeiserverWeb.Hailstorm.AccountController do
     |> json(%{
       app: true
     })
+  end
+
+  def cluster(conn, _params) do
+    # Request the Hailstorm ports from all other members of this cluster
+    results =
+      Node.list()
+      |> :erpc.multicall(Teiserver.Helpers.HailstormHelper, :ports, [], 5_000)
+      |> Enum.filter(fn
+        {:ok, _result} -> true
+        _any -> false
+      end)
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    # Now prepend the details for this node
+    results = [HailstormHelper.ports() | results]
+
+    conn
+    |> put_status(200)
+    |> json(results)
   end
 
   def create_user(conn, _params) do

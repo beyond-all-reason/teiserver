@@ -595,6 +595,20 @@ defmodule Teiserver.TeiserverTestLib do
         })
     end
   end
+
+  @doc """
+  Updates the nested value in the Application environment keyword list.
+  Returns the original environment to allow for easy reversal like so:
+
+    on_exit(fn -> Application.put_env(app, module, original) end)
+  """
+  def put_in_env(app, module, key, value) do
+    original = Application.get_env(app, module)
+    new_env = Keyword.put(original, key, value)
+    Application.put_env(app, module, new_env)
+
+    original
+  end
 end
 
 defmodule Teiserver.FakeTransport do
