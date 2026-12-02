@@ -906,7 +906,7 @@ defmodule TeiserverWeb.Router do
   # be enabled in a production environment.
   # Note, if making changes to the hailstorm controller you may need to force this to
   # true as the live-reload can see it as false on reload
-  if true or Application.compile_env(:teiserver, Teiserver)[:hailstorm] do
+  if Application.compile_env(:teiserver, Teiserver)[:hailstorm] do
     scope "/hailstorm", TeiserverWeb.Hailstorm do
       pipe_through(:api)
       get("/check", AccountController, :check)
