@@ -28,14 +28,13 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
       {%{}, @form_types}
       |> cast(prep_params(), [:start_date, :end_date, :skip0, :date_range])
 
-    form = to_form(changeset, as: :retention_form)
-    {chart, user_count} = build_chart(form)
+    {chart, user_count} = build_chart(changeset)
 
     {:noreply,
      socket
      |> assign(
        connected?: true,
-       form: form,
+       form: to_form(changeset, as: :retention_form),
        dates: @dates,
        retention_chart: chart,
        user_count: user_count
@@ -52,8 +51,7 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
       {%{}, @form_types}
       |> validate(retention_form)
 
-    form = to_form(changeset, as: :retention_form)
-    {:noreply, socket |> assign(form: form)}
+    {:noreply, socket |> assign(form: to_form(changeset, as: :retention_form))}
   end
 
   def handle_event("update_range", %{"retention_form" => %{"date_range" => date_range}}, socket) do
@@ -74,14 +72,23 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
     {:noreply, socket |> assign(form: to_form(changeset, as: :retention_form))}
   end
 
-  def handle_event("update", _params, socket) do
-    form = socket.assigns.form
+  def handle_event("update", %{"retention_form" => retention_form}, socket) do
+    changeset =
+      {%{}, @form_types}
+      |> validate(retention_form)
 
-    if form.source.valid? do
-      {chart, user_count} = build_chart(form)
-      {:noreply, socket |> assign(user_count: user_count, retention_chart: chart, form: form)}
+    if changeset.valid? do
+      {chart, user_count} = build_chart(changeset)
+
+      {:noreply,
+       socket
+       |> assign(
+         user_count: user_count,
+         retention_chart: chart,
+         form: to_form(changeset, as: :retention_form)
+       )}
     else
-      {:noreply, socket}
+      {:noreply, socket |> assign(form: to_form(changeset, as: :retention_form))}
     end
   end
 
@@ -90,11 +97,15 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
       {%{}, @form_types}
       |> cast(prep_params(), [:start_date, :end_date, :skip0, :date_range])
 
-    form = to_form(changeset, as: :retention_form)
+    {chart, user_count} = build_chart(changeset)
 
-    {chart, user_count} = build_chart(form)
-
-    {:noreply, socket |> assign(form: form, retention_chart: chart, user_count: user_count)}
+    {:noreply,
+     socket
+     |> assign(
+       form: to_form(changeset, as: :retention_form),
+       retention_chart: chart,
+       user_count: user_count
+     )}
   end
 
   defp prep_params do
@@ -120,10 +131,10 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
     |> Map.put(:action, :validate)
   end
 
-  defp build_chart(form) do
-    start_date = get_field(form.source, :start_date)
-    end_date = get_field(form.source, :end_date)
-    skip0 = form[:skip0].value
+  defp build_chart(changeset) do
+    start_date = get_field(changeset, :start_date)
+    end_date = get_field(changeset, :end_date)
+    skip0 = get_field(changeset, :skip0)
     RetentionReport.build_chart(start_date, end_date, skip0)
   end
 end
