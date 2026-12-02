@@ -274,10 +274,12 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
         assert json_resp["scope"] == "tachyon.lobby"
         assert is_binary(json_resp["access_token"]), "has access_token"
         assert is_integer(json_resp["expires_in"]), "has expires_in"
-        assert is_binary(json_resp["refresh_token"]), "has refresh_token"
+        refute Map.has_key?(json_resp, "refresh_token"), "no refresh token"
         assert json_resp["token_type"] == "Bearer", "bearer token type"
 
         {:ok, token} = OAuth.get_valid_token(json_resp["access_token"])
+        assert token.type == :access
+        assert token.refresh_token_id == nil
 
         user = Account.get_user_by_steam_id(ctx.steam_id)
 

@@ -105,7 +105,7 @@ defmodule TeiserverWeb.OAuth.CodeController do
          {:ok, steam_id} <- Steam.authenticate_ticket(params["subject_token"]),
          :ok <- Steam.check_app_ownership(steam_id),
          {:ok, user} <- Account.get_or_create_steam_user(steam_id, remote_ip(conn)),
-         {:ok, token} <- OAuth.create_token(user, app, scopes: scopes) do
+         {:ok, token} <- OAuth.create_token(user, app, scopes: scopes, create_refresh: false) do
       conn
       |> put_status(200)
       |> render(:token,
