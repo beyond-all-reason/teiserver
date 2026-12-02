@@ -45,7 +45,7 @@ default_mfa_requirement =
   Application.get_env(:teiserver, Teiserver)[:require_mfa_for_privileged_roles]
 
 default_hailstorm =
-  Application.get_env(:teiserver, Teiserver)[:default_hailstorm]
+  Application.get_env(:teiserver, Teiserver)[:hailstorm]
 
 config :teiserver, Teiserver,
   game_name: "Beyond All Reason",

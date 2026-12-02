@@ -58,6 +58,11 @@ defmodule TeiserverWeb.Router do
     plug(:accepts, ["json"])
   end
 
+  pipeline :hailstorm do
+    plug(:accepts, ["json"])
+    plug(Teiserver.Plugs.HailstormPlug)
+  end
+
   pipeline :spads_api do
     plug(:accepts, ["json"])
     plug(Teiserver.Plugs.BasicAuthBotPlug)
@@ -902,15 +907,11 @@ defmodule TeiserverWeb.Router do
     post("/asset/game/:id/set_matchmaking", AssetController, :set_game_matchmaking)
   end
 
-  # Hailstorm is used for integration testing of Teiserver. It should _never_
-  # be enabled in a production environment.
-  # Note, if making changes to the hailstorm controller you may need to force this to
-  # true as the live-reload can see it as false on reload
-  if Application.compile_env(:teiserver, Teiserver)[:hailstorm] do
-    scope "/hailstorm", TeiserverWeb.Hailstorm do
-      pipe_through(:api)
-      get("/check", AccountController, :check)
-      post("/create_user", AccountController, :create_user)
-    end
+  scope "/hailstorm", TeiserverWeb.Hailstorm do
+    pipe_through :hailstorm
+
+    get("/check", AccountController, :check)
+    get("/cluster", AccountController, :cluster)
+    post("/create_user", AccountController, :create_user)
   end
 end
