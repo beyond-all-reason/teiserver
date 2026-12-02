@@ -27,8 +27,8 @@
   :if={@connected?}
   for={@data_form}
   id="data_form"
-  phx-change="update_data"
-  phx-submit="fetch"
+  phx-change="validate_data"
+  phx-submit="update_data"
 >
   <div class="flex md:flex-row flex-col">
     <div class="flex-1 m-2">
@@ -58,8 +58,8 @@
   </div>
 </.simple_form>
 
-<div class="grid mt-20 max-w-full 3xl:grid-cols-3 xl:grid-cols-2 grid-cols-1 gap-4 mx-auto">
-  <%= if @connected? and @charts do %>
+<%= if @connected? and @charts != [] do %>
+  <div class="grid mt-20 max-w-full 3xl:grid-cols-3 xl:grid-cols-2 grid-cols-1 gap-4 mx-auto">
     <%= Enum.map(@charts, fn {atom, chart} -> %>
       <%= case atom do %>
         <% :ok -> %>
@@ -73,6 +73,6 @@
           <div>{chart}</div>
       <% end %>
     <% end) %>
-  <% end %>
-</div>
+  </div>
+<% end %>
 <.back navigate={~p"/admin"}>Back to Admin</.back>

@@ -31,17 +31,20 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
 
   @impl LiveView
   def handle_params(_params, _uri, socket) when is_connected?(socket) do
-    {data_form, render_form} = prep_initial()
+    {data_changeset, render_changeset} = prep_initial()
 
     {date_keys, chart_series} =
-      GrowthReport.build_series(data_form[:time_unit].value, data_form[:log_count].value)
+      GrowthReport.build_series(
+        get_field(data_changeset, :time_unit),
+        get_field(data_changeset, :log_count)
+      )
 
     charts =
       Enum.map(chart_series, fn %{title: title, series: series} ->
         LiveChartsHelper.generate_multi_series_maps_chart(
           series,
           date_keys,
-          LiveChartsHelper.to_chart_type(render_form[:chart_type].value),
+          LiveChartsHelper.to_chart_type(get_field(render_changeset, :chart_type)),
           title
         )
       end)
@@ -50,8 +53,8 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
      socket
      |> assign(
        connected?: true,
-       data_form: data_form,
-       render_form: render_form,
+       data_form: to_form(data_changeset, as: :data_form),
+       render_form: to_form(render_changeset, as: :render_form),
        time_units: @time_units,
        chart_types: @chart_types,
        charts: charts
@@ -64,16 +67,15 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
 
   @impl LiveView
   def handle_event(
-        "update_data",
+        "validate_data",
         %{"data_form" => data_form},
         socket
       ) do
-    data_form =
+    changeset =
       {%{}, @data_form_types}
       |> validate_data(data_form)
-      |> to_form(as: :data_form)
 
-    {:noreply, socket |> assign(:data_form, to_form(data_form, as: :data_form))}
+    {:noreply, socket |> assign(:data_form, to_form(changeset, as: :data_form))}
   end
 
   def handle_event(
@@ -81,20 +83,24 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
         %{"render_form" => render_form},
         socket
       ) do
-    render_form =
+    changeset =
       {%{}, @render_form_types}
       |> validate_render(render_form)
-      |> to_form(as: :render_form)
 
-    {:noreply, socket |> assign(:render_form, to_form(render_form, as: :render_form))}
+    {:noreply, socket |> assign(:render_form, to_form(changeset, as: :render_form))}
   end
 
-  def handle_event("fetch", _params, socket) do
-    %{data_form: data_form, render_form: render_form} = socket.assigns
+  def handle_event("update_data", %{"data_form" => data_form}, socket) do
+    %{render_form: render_form} = socket.assigns
 
-    if data_form.source.valid? do
-      time_unit = get_field(data_form.source, :time_unit)
-      log_count = get_field(data_form.source, :log_count)
+    changeset =
+      {%{}, @data_form_types}
+      |> validate_data(data_form)
+
+    if changeset.valid? do
+      time_unit = get_field(changeset, :time_unit)
+      log_count = get_field(changeset, :log_count)
+      chart_type = render_form[:chart_type].value
 
       {date_keys, chart_series} =
         GrowthReport.build_series(time_unit, log_count)
@@ -104,20 +110,43 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
           LiveChartsHelper.generate_multi_series_maps_chart(
             series,
             date_keys,
-            LiveChartsHelper.to_chart_type(render_form[:chart_type].value),
+            LiveChartsHelper.to_chart_type(chart_type),
             title
           )
         end)
 
-      {:noreply, socket |> assign(charts: charts)}
+      {:noreply, socket |> assign(charts: charts, data_form: to_form(changeset, as: :data_form))}
     else
-      {:noreply, socket}
+      {:noreply, socket |> assign(data_form: to_form(changeset, as: :data_form))}
     end
   end
 
   def handle_event("reset-search", _unsigned_params, socket) do
-    {data_form, render_form} = prep_initial()
-    {:noreply, socket |> assign(data_form: data_form, render_form: render_form)}
+    {data_changeset, render_changeset} = prep_initial()
+
+    {date_keys, chart_series} =
+      GrowthReport.build_series(
+        get_field(data_changeset, :time_unit),
+        get_field(data_changeset, :log_count)
+      )
+
+    charts =
+      Enum.map(chart_series, fn %{title: title, series: series} ->
+        LiveChartsHelper.generate_multi_series_maps_chart(
+          series,
+          date_keys,
+          LiveChartsHelper.to_chart_type(get_field(render_changeset, :chart_type)),
+          title
+        )
+      end)
+
+    {:noreply,
+     socket
+     |> assign(
+       data_form: to_form(data_changeset, as: :data_form),
+       render_form: to_form(render_changeset, as: :render_form),
+       charts: charts
+     )}
   end
 
   defp prep_data_params do
@@ -132,21 +161,19 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
   end
 
   defp prep_initial do
-    data_form =
+    data_changeset =
       {%{}, @data_form_types}
-      |> validate_data(prep_data_params())
-      |> to_form(as: :data_form)
+      |> cast(prep_data_params(), [:time_unit, :log_count])
 
-    render_form =
+    render_changeset =
       {%{}, @render_form_types}
-      |> validate_render(prep_render_params())
-      |> to_form(as: :render_form)
+      |> cast(prep_render_params(), [:chart_type])
 
-    {data_form, render_form}
+    {data_changeset, render_changeset}
   end
 
-  defp validate_data(form, attrs) do
-    form
+  defp validate_data(changeset, attrs) do
+    changeset
     |> cast(attrs, [:time_unit, :log_count])
     |> validate_required([:time_unit, :log_count])
     |> validate_number(:log_count, greater_than: 0)
@@ -154,8 +181,8 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
     |> Map.put(:action, :validate)
   end
 
-  defp validate_render(form, attrs) do
-    form
+  defp validate_render(changeset, attrs) do
+    changeset
     |> cast(attrs, [:chart_type])
     |> validate_required([:chart_type])
     |> validate_inclusion(:chart_type, Enum.map(@chart_types, &Atom.to_string/1))
