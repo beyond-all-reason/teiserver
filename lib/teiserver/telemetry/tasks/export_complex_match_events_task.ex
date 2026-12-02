@@ -33,6 +33,7 @@ defmodule Teiserver.Telemetry.ExportComplexMatchEventsTask do
         select: [
           users.name,
           event_types.name,
+          complex_match_events.match_id,
           complex_match_events.timestamp,
           complex_match_events.value
         ]
@@ -42,10 +43,11 @@ defmodule Teiserver.Telemetry.ExportComplexMatchEventsTask do
     {:ok, result} =
       Repo.transaction(fn ->
         stream
-        |> Enum.map(fn [name, event_type, timestamp, value] ->
+        |> Enum.map(fn [name, event_type, match_id, timestamp, value] ->
           %{
             name: name,
             event: event_type,
+            match_id: match_id,
             timestamp: timestamp,
             value: value
           }
