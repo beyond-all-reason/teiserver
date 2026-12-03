@@ -4,6 +4,7 @@ defmodule Teiserver.Account.LoginThrottleServerTest do
   alias Teiserver.Account
   alias Teiserver.Account.Auth
   alias Teiserver.Account.LoginThrottleServer
+  alias Teiserver.Config
   use Teiserver.DataCase, async: false
 
   import Teiserver.TeiserverTestLib,
@@ -87,6 +88,34 @@ defmodule Teiserver.Account.LoginThrottleServerTest do
 
     LoginThrottleServer.reset_rate_limiter(1, true)
     LoginThrottleServer.tick()
+    assert_receive {:login_accepted, ^id}
+  end
+
+  test "a zero login rate pauses the queue until a positive rate is set" do
+    key = "system.Login rate"
+    previous_rate = Config.get_site_config_cache(key)
+
+    on_exit(fn ->
+      Teiserver.cache_delete(:config_site_cache, key)
+      LoginThrottleServer.reset_rate_limiter(previous_rate)
+    end)
+
+    assert :ok = Config.update_site_config(key, "0")
+    Teiserver.cache_delete(:config_site_cache, key)
+    assert {:ok, _pid} = LoginThrottleServer.restart()
+    assert :ok = LoginThrottleServer.set_tick_period(:infinity)
+    set_capacity(1)
+    %{id: id} = new_user()
+    refute LoginThrottleServer.attempt_login(self(), id)
+
+    LoginThrottleServer.tick()
+    refute_receive {:login_accepted, ^id}
+
+    assert {:error, _changeset} = Config.update_site_config(key, "")
+    assert {:error, _changeset} = Config.update_site_config(key, "0.5")
+    assert Config.get_site_config_val(key) == 0
+    assert :ok = Config.update_site_config(key, "1")
+    LoginThrottleServer.set_tick_period(10)
     assert_receive {:login_accepted, ^id}
   end
 
