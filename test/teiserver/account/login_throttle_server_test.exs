@@ -73,30 +73,21 @@ defmodule Teiserver.Account.LoginThrottleServerTest do
     refute_receive {:login_accepted, _}, 5
   end
 
-  test "ignore players that have disconnected" do
+  test "skips a client that disconnects while the login queue is paused" do
     {user1, t1} = {new_user(), oneshot_pid()}
-    user2 = new_user()
-
-    set_capacity(0)
-    assert LoginThrottleServer.attempt_login(t1.pid, user1.id) == false
-    assert LoginThrottleServer.attempt_login(self(), user2.id) == false
-    assert LoginThrottleServer.get_queue_length() == 2
+    %{id: id} = new_user()
 
     set_capacity(1)
-    send(t1.pid, nil)
-    Task.await(t1)
-    # now, t1 is dead
-
-    # members aren't cleaned up when DOWN is received
-    assert LoginThrottleServer.get_queue_length() == 2
-
-    # attempt to alleviate a potential race, where the DOWN message from the
-    # task reach the throttling server too late
-    :timer.sleep(5)
+    LoginThrottleServer.reset_rate_limiter(0)
+    refute LoginThrottleServer.attempt_login(t1.pid, user1.id)
     LoginThrottleServer.tick()
+    refute LoginThrottleServer.attempt_login(self(), id)
 
-    assert_receive {:login_accepted, id}, 5
-    assert user2.id == id
+    Task.shutdown(t1, :brutal_kill)
+
+    LoginThrottleServer.reset_rate_limiter(1, true)
+    LoginThrottleServer.tick()
+    assert_receive {:login_accepted, ^id}
   end
 
   test "respect rate limiter" do

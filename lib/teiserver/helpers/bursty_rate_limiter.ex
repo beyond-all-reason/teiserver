@@ -5,10 +5,9 @@ defmodule Teiserver.Helpers.BurstyRateLimiter do
   has partially enough permit to grant a request, it will still grant it
   and delay further requests.
 
-  `max_permits`: the maximum permits the rate limiter can store. Any request for more
-  than this amount will always be denied.
+  `max_permits`: the burst capacity when refilling permits.
   `stored_permits`: how many permits are currently available
-  `replenish_interval_ms`: How many ms to replenish a permit. 1_000 would be 1 permit per second
+  `replenish_interval_ms`: milliseconds to replenish one permit, or `:infinity` for a fixed stock
   `last_granted_ts`: a monotonic timestamp in millisecond to track when the last request
   for permit(s) was granted
 
@@ -21,9 +20,9 @@ defmodule Teiserver.Helpers.BurstyRateLimiter do
 
   @type ms :: non_neg_integer()
   @type t :: %__MODULE__{
-          max_permits: non_neg_integer(),
+          max_permits: number(),
           stored_permits: number(),
-          replenish_interval_ms: ms(),
+          replenish_interval_ms: number() | :infinity,
           last_granted_ts: ms()
         }
 
@@ -38,9 +37,10 @@ defmodule Teiserver.Helpers.BurstyRateLimiter do
         stored_permits \\ nil,
         now \\ :erlang.monotonic_time(:millisecond)
       ) do
-    if max_permits < 1,
-      do:
-        raise(%ArgumentError{message: "max_permit must be at least 1 per ms, got #{max_permits}"})
+    unless is_number(max_permits) and max_permits >= 0 do
+      raise ArgumentError,
+            "max_permits must be a non-negative number, got #{inspect(max_permits)}"
+    end
 
     stored_permits = if is_nil(stored_permits), do: max_permits, else: stored_permits
 
@@ -53,25 +53,29 @@ defmodule Teiserver.Helpers.BurstyRateLimiter do
   end
 
   @doc """
-  create a rate limiter that replenish `max_burst` permit per seconds.
-  It holds `max_burst` permit in total.
-  So `per_second(2)` would allow 2 requests per seconds
+  Starts full and replenishes `rate` permits per second. By default, the burst
+  capacity is one second's worth of permits, with room for at least one at
+  any positive rate. For example, `per_second(2)` can grant two permits
+  immediately and refills one every 500 ms. A zero rate starts and stays empty.
   """
-  @spec per_second(non_neg_integer(), ms()) :: t()
-  def per_second(max_burst, now \\ :erlang.monotonic_time(:millisecond)) do
-    new(max_burst, 1_000 / max_burst, max_burst, now)
+  @spec per_second(number(), ms()) :: t()
+  def per_second(rate, now \\ :erlang.monotonic_time(:millisecond)) do
+    per_period(rate, 1_000, now)
   end
 
   @doc """
-  create a rate limiter that replenish `max_burst` permit per seconds.
-  It holds `max_burst` permit in total.
-
-  `per_second(1)` and `per_minute(60)` have the same replenishment rate, but
-  the max_permit is higher with `per_minute`.
+  Uses one minute for the rate and burst capacity. For example, `per_minute(60)`
+  starts with 60 permits and refills one every second.
   """
-  @spec per_minute(non_neg_integer(), ms()) :: t()
-  def per_minute(max_burst, now \\ :erlang.monotonic_time(:millisecond)) do
-    new(max_burst, 60_000 / max_burst, max_burst, now)
+  @spec per_minute(number(), ms()) :: t()
+  def per_minute(rate, now \\ :erlang.monotonic_time(:millisecond)) do
+    per_period(rate, 60_000, now)
+  end
+
+  defp per_period(rate, _period_ms, now) when rate == 0, do: new(0, :infinity, 0, now)
+
+  defp per_period(rate, period_ms, now) when is_number(rate) and rate > 0 do
+    new(max(1, rate), period_ms / rate, nil, now)
   end
 
   def set_full(%__MODULE__{} = rl), do: %{rl | stored_permits: rl.max_permits}
@@ -79,17 +83,26 @@ defmodule Teiserver.Helpers.BurstyRateLimiter do
   def with_burst(%__MODULE__{} = rl, burst), do: %{rl | max_permits: burst}
 
   @doc """
-  Attempt to acquire `n` permits from the rate limiter.
-  If `n` is greater than `rl.max_permits` then the request fails with {:error, :request_too_big}
-  If there are some permits are available, the request succeed and returns the updated rate limiter
-  Even if there is less than `n` permits stored, the request will still succeed to avoid
-  having to wait while there is capacity in store.
+  Attempts to acquire `n` permits. A replenishing limiter rejects requests
+  larger than its burst capacity. Within that capacity it can grant a request
+  as soon as any credit is available, borrowing the rest from future refills.
+  When out of credit it returns the wait in milliseconds for `n` permits.
 
-  Otherwise, the rate limiter is unchanged and it returns the number of ms to wait
-  until a permit is available.
+  A limiter with a refill interval of `:infinity` spends only its stored permits.
+  Any request exceeding the remaining stock returns `{:error, :request_too_big}`.
   """
   @spec try_acquire(t(), non_neg_integer(), ms()) :: acquire_result()
-  def try_acquire(%__MODULE__{} = rl, n \\ 1, now \\ :erlang.monotonic_time(:millisecond)) do
+  def try_acquire(rl, n \\ 1, now \\ :erlang.monotonic_time(:millisecond))
+
+  def try_acquire(%__MODULE__{replenish_interval_ms: :infinity} = rl, n, now) do
+    if rl.stored_permits > 0 and n <= rl.stored_permits do
+      {:ok, %{rl | stored_permits: rl.stored_permits - n, last_granted_ts: now}}
+    else
+      {:error, :request_too_big}
+    end
+  end
+
+  def try_acquire(%__MODULE__{} = rl, n, now) do
     if n > rl.max_permits do
       {:error, :request_too_big}
     else
