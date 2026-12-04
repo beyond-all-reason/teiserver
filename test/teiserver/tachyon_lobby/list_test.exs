@@ -92,7 +92,8 @@ defmodule Teiserver.TachyonLobby.ListTest do
     end
 
     test "lobby changes are broadcasted" do
-      {:ok, _pid, details} = mk_start_params([1, 1]) |> Lobby.create()
+      params = mk_start_params([1, 1])
+      {:ok, _pid, details} = params |> Lobby.create()
       list = Lobby.subscribe_updates()
       user2 = AccountFixtures.user_fixture()
       {:ok, _lobby_pid, _join_details} = Lobby.join(details.id, mk_player(user2))
@@ -102,6 +103,17 @@ defmodule Teiserver.TachyonLobby.ListTest do
       assert_receive %{event: :update_lobby, changes: changes, counter: counter, lobby_id: ^id}
       assert changes == %{player_count: 2}
       assert counter > list[details.id].counter
+
+      :ok =
+        Lobby.update_properties(details.id, params.creator_data.id, %{
+          tags: %{"tournament" => true}
+        })
+
+      assert_receive %{
+        event: :update_lobby,
+        changes: %{tags: %{"tournament" => true}},
+        lobby_id: ^id
+      }
     end
 
     test "get event when lobby dies" do
