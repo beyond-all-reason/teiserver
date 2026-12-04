@@ -148,6 +148,11 @@ defmodule Teiserver.Player.SessionLobbyTest do
     test "remove lobby", ctx do
       {:ok, _lobbies} = Session.subscribe_lobby_list(ctx[:user].id)
 
+      message = %{event: :add_lobby, counter: 0, lobby_id: "lobby1", overview: lobby_overview()}
+      PubSubHelper.broadcast(Lobby.list_topic(), message)
+      Session.flush_lobby_list_updates(ctx[:sess_pid])
+      assert_receive({:lobby_list, {:update_lobbies, %{"lobby1" => _overview}}})
+
       message = %{event: :remove_lobby, lobby_id: "lobby1"}
       PubSubHelper.broadcast(Lobby.list_topic(), message)
       Session.flush_lobby_list_updates(ctx[:sess_pid])
