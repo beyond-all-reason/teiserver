@@ -3,10 +3,28 @@ defmodule Teiserver.Helpers.BurstyRateLimiterTest do
 
   use ExUnit.Case, async: true
 
-  test "must provide positive max_permits" do
-    assert_raise ArgumentError, fn ->
-      BRL.new(0, 1)
-    end
+  test "rejects negative burst capacity" do
+    assert_raise ArgumentError, fn -> BRL.new(-1, 1) end
+  end
+
+  test "zero capacity stays empty after a refill interval" do
+    rl = BRL.new(0, 1, 0, 0)
+    assert {:error, :request_too_big} = BRL.try_acquire(rl, 1, 1)
+  end
+
+  test "without replenishment only the stored permits can be spent" do
+    rl = BRL.new(0, :infinity, 10, 0)
+    assert {:error, :request_too_big} = BRL.try_acquire(rl, 11, 0)
+    assert {:ok, rl} = BRL.try_acquire(rl, 9, 0)
+    assert {:ok, rl} = BRL.try_acquire(rl, 1, 0)
+    assert {:error, :request_too_big} = BRL.try_acquire(rl, 1, 60_000)
+  end
+
+  test "a fractional per-second rate allows one permit every two seconds on average" do
+    rl = BRL.per_second(0.5, 0)
+    assert {:ok, rl} = BRL.try_acquire(rl, 1, 0)
+    assert {:error, 2_000.0} = BRL.try_acquire(rl, 1, 0)
+    assert {:ok, _rl} = BRL.try_acquire(rl, 1, 2_000)
   end
 
   test "per_second burst rate" do

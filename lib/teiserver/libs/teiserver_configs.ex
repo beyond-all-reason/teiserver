@@ -1,6 +1,7 @@
 defmodule Teiserver.TeiserverConfigs do
   @moduledoc false
 
+  alias Ecto.Type
   alias Teiserver.Account
   alias Teiserver.Lobby
   alias Teiserver.Matchmaking
@@ -436,9 +437,10 @@ defmodule Teiserver.TeiserverConfigs do
       section: "Login",
       type: "integer",
       permissions: ["Admin"],
-      description: "How many user per seconds should be able to log in",
+      description: "Regular logins allowed per second. Set to 0 to pause the queue.",
       default: 2,
       value_label: "",
+      validate: &validate_login_rate/1,
       update_callback: fn rate -> Account.reset_login_rate_limiter(rate) end
     })
 
@@ -451,6 +453,13 @@ defmodule Teiserver.TeiserverConfigs do
       default: "",
       value_label: ""
     })
+  end
+
+  defp validate_login_rate(value) do
+    case Type.cast(:integer, String.trim(to_string(value))) do
+      {:ok, rate} when rate >= 0 -> {:ok, rate}
+      _other -> {:error, "must be a non-negative integer"}
+    end
   end
 
   defp lobby_configs do
