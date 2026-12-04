@@ -1343,6 +1343,9 @@ defmodule Teiserver.Coordinator.ConsulCommands do
       end
 
     cond do
+      lobby == nil ->
+        state
+
       new_name == "" ->
         Battle.rename_lobby(state.lobby_id, lobby.base_name, nil)
         state
