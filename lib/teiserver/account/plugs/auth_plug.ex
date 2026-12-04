@@ -54,6 +54,7 @@ defmodule Teiserver.Account.AuthPlug do
         |> Controller.put_flash(:info, "There was an error logging you in, please try again.")
         |> GuardianPlug.sign_out(clear_remember_me: true)
         |> Controller.redirect(to: ~p"/logout")
+        |> halt()
 
       banned_user?(user) ->
         conn
@@ -63,6 +64,7 @@ defmodule Teiserver.Account.AuthPlug do
         |> Controller.put_flash(:danger, "You are banned")
         |> GuardianPlug.sign_out(clear_remember_me: true)
         |> Controller.redirect(to: ~p"/logout")
+        |> halt()
 
       true ->
         conn
