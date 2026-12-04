@@ -139,7 +139,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   def handle_info(:recheck_membership, state) do
-    Battle.get_lobby_member_list(state.lobby_id)
+    (Battle.get_lobby_member_list(state.lobby_id) || [])
     |> Enum.each(fn userid ->
       client = Account.get_client_by_id(userid)
 
