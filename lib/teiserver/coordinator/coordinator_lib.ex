@@ -117,7 +117,7 @@ Multiple locks can be engaged at the same time
       # ---- event_organisers ----
       {"playerlimit", ["limit"],
        "Sets a new player limit for this specific host. If you have not been briefed on how to use this command and the risks it entails then do not use it.",
-       :event_organizer},
+       :event_organiser},
 
       # ---- :moderators only ----
       {"success", [],
