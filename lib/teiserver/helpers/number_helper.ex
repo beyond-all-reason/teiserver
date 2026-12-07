@@ -9,6 +9,16 @@ defmodule Teiserver.Helper.NumberHelper do
   def int_parse(l) when is_list(l), do: Enum.map(l, &int_parse/1)
   def int_parse(s), do: String.trim(s) |> String.to_integer()
 
+  @spec strict_int_parse(s :: binary()) :: {:ok, integer()} | {:error, :invalid_integer}
+  def strict_int_parse(s) when not is_binary(s), do: {:error, :invalid_integer}
+
+  def strict_int_parse(s) do
+    case Integer.parse(s) do
+      {res, ""} -> {:ok, res}
+      _other -> {:error, :invalid_integer}
+    end
+  end
+
   @doc """
   Allows us to parse a string as an integer but empty strings and nil
   values will result in an error.

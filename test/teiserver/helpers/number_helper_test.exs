@@ -25,6 +25,28 @@ defmodule Teiserver.General.NumberHelperTest do
     end
   end
 
+  describe "strict_int_parse" do
+    test "needs a string" do
+      assert {:error, :invalid_integer} == NumberHelper.strict_int_parse(1)
+      assert {:error, :invalid_integer} == NumberHelper.strict_int_parse(true)
+      assert {:error, :invalid_integer} == NumberHelper.strict_int_parse(:atom)
+    end
+
+    test "string must only contain an integer" do
+      assert {:error, :invalid_integer} == NumberHelper.strict_int_parse(" 1")
+      assert {:error, :invalid_integer} == NumberHelper.strict_int_parse("1 ")
+      assert {:error, :invalid_integer} == NumberHelper.strict_int_parse("1lol")
+    end
+
+    test "works for valid int" do
+      assert {:ok, 123} == NumberHelper.strict_int_parse("123")
+    end
+
+    test "works for negative ints" do
+      assert {:ok, -456} == NumberHelper.strict_int_parse("-456")
+    end
+  end
+
   test "float_parse" do
     params = [
       {"", 0},
