@@ -25,6 +25,9 @@ defmodule Teiserver.Telemetry.TelemetryLib do
   def increment(key) do
     send(TelemetryServer, {:increment, key})
     :ok
+  rescue
+    ArgumentError ->
+      :ok
   end
 
   @spec cast_to_server(any) :: :ok
