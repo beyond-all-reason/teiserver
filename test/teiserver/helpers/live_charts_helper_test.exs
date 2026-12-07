@@ -137,7 +137,6 @@ defmodule Teiserver.Helpers.LiveChartsHelperTest do
       assert {:error, "series must contain numbers"} =
                LiveChartsHelper.validate_single_series(series)
     end
-
   end
 
   describe "validate_proportional_stage_series/1" do

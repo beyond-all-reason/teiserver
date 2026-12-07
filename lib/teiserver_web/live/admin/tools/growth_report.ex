@@ -17,8 +17,7 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
   ]
 
   @chart_types LiveChartsHelper.get_multi_series_maps_chart_types()
-  @data_form_types %{time_unit: :string, log_count: :integer}
-  @render_form_types %{chart_type: :string}
+  @form_types %{time_unit: :string, log_count: :integer, chart_type: :string}
   @impl LiveView
   def mount(_params, _session, socket) do
     {:ok,
@@ -31,30 +30,14 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
 
   @impl LiveView
   def handle_params(_params, _uri, socket) when is_connected?(socket) do
-    {data_changeset, render_changeset} = prep_initial()
-
-    {date_keys, chart_series} =
-      GrowthReport.build_series(
-        get_field(data_changeset, :time_unit),
-        get_field(data_changeset, :log_count)
-      )
-
-    charts =
-      Enum.map(chart_series, fn %{title: title, series: series} ->
-        LiveChartsHelper.generate_multi_series_maps_chart(
-          series,
-          date_keys,
-          LiveChartsHelper.to_chart_type(get_field(render_changeset, :chart_type)),
-          title
-        )
-      end)
+    changeset = prep_initial()
+    charts = build_charts(changeset)
 
     {:noreply,
      socket
      |> assign(
        connected?: true,
-       data_form: to_form(data_changeset, as: :data_form),
-       render_form: to_form(render_changeset, as: :render_form),
+       form: to_form(changeset, as: :form),
        time_units: @time_units,
        chart_types: @chart_types,
        charts: charts
@@ -62,130 +45,86 @@ defmodule TeiserverWeb.AdminLive.Tools.GrowthReport do
   end
 
   def handle_params(_params, _uri, socket) do
-    {:noreply, socket |> assign(connected?: false, data_form: nil, render_form: nil)}
+    {:noreply, socket |> assign(connected?: false)}
   end
 
   @impl LiveView
   def handle_event(
-        "validate_data",
-        %{"data_form" => data_form},
+        "validate",
+        %{"form" => form},
         socket
       ) do
     changeset =
-      {%{}, @data_form_types}
-      |> validate_data(data_form)
+      {%{}, @form_types}
+      |> validate_form(form)
 
-    {:noreply, socket |> assign(:data_form, to_form(changeset, as: :data_form))}
+    {:noreply, socket |> assign(:form, to_form(changeset, as: :form))}
   end
 
-  def handle_event(
-        "update_render",
-        %{"render_form" => render_form},
-        socket
-      ) do
+  def handle_event("update", %{"form" => form}, socket) do
     changeset =
-      {%{}, @render_form_types}
-      |> validate_render(render_form)
-
-    {:noreply, socket |> assign(:render_form, to_form(changeset, as: :render_form))}
-  end
-
-  def handle_event("update_data", %{"data_form" => data_form}, socket) do
-    %{render_form: render_form} = socket.assigns
-
-    changeset =
-      {%{}, @data_form_types}
-      |> validate_data(data_form)
+      {%{}, @form_types}
+      |> validate_form(form)
 
     if changeset.valid? do
-      time_unit = get_field(changeset, :time_unit)
-      log_count = get_field(changeset, :log_count)
-      chart_type = render_form[:chart_type].value
+      charts = build_charts(changeset)
 
-      {date_keys, chart_series} =
-        GrowthReport.build_series(time_unit, log_count)
-
-      charts =
-        Enum.map(chart_series, fn %{title: title, series: series} ->
-          LiveChartsHelper.generate_multi_series_maps_chart(
-            series,
-            date_keys,
-            LiveChartsHelper.to_chart_type(chart_type),
-            title
-          )
-        end)
-
-      {:noreply, socket |> assign(charts: charts, data_form: to_form(changeset, as: :data_form))}
+      {:noreply, socket |> assign(charts: charts, form: to_form(changeset, as: :form))}
     else
-      {:noreply, socket |> assign(data_form: to_form(changeset, as: :data_form))}
+      {:noreply, socket |> assign(form: to_form(changeset, as: :form))}
     end
   end
 
   def handle_event("reset-search", _unsigned_params, socket) do
-    {data_changeset, render_changeset} = prep_initial()
-
-    {date_keys, chart_series} =
-      GrowthReport.build_series(
-        get_field(data_changeset, :time_unit),
-        get_field(data_changeset, :log_count)
-      )
-
-    charts =
-      Enum.map(chart_series, fn %{title: title, series: series} ->
-        LiveChartsHelper.generate_multi_series_maps_chart(
-          series,
-          date_keys,
-          LiveChartsHelper.to_chart_type(get_field(render_changeset, :chart_type)),
-          title
-        )
-      end)
+    changeset = prep_initial()
+    charts = build_charts(changeset)
 
     {:noreply,
      socket
      |> assign(
-       data_form: to_form(data_changeset, as: :data_form),
-       render_form: to_form(render_changeset, as: :render_form),
+       form: to_form(changeset, as: :form),
        charts: charts
      )}
   end
 
-  defp prep_data_params do
+  defp prep_params do
     %{
       "time_unit" => Enum.at(@time_units, 0),
-      "log_count" => 31
+      "log_count" => 31,
+      "chart_type" => "line"
     }
   end
 
-  defp prep_render_params do
-    %{"chart_type" => "line"}
-  end
-
   defp prep_initial do
-    data_changeset =
-      {%{}, @data_form_types}
-      |> cast(prep_data_params(), [:time_unit, :log_count])
-
-    render_changeset =
-      {%{}, @render_form_types}
-      |> cast(prep_render_params(), [:chart_type])
-
-    {data_changeset, render_changeset}
+    {%{}, @form_types}
+    |> cast(prep_params(), [:time_unit, :log_count, :chart_type])
   end
 
-  defp validate_data(changeset, attrs) do
+  defp validate_form(changeset, attrs) do
     changeset
-    |> cast(attrs, [:time_unit, :log_count])
-    |> validate_required([:time_unit, :log_count])
+    |> cast(attrs, [:time_unit, :log_count, :chart_type])
+    |> validate_required([:time_unit, :log_count, :chart_type])
     |> validate_number(:log_count, greater_than: 0)
     |> validate_inclusion(:time_unit, @time_units)
+    |> validate_inclusion(:chart_type, Enum.map(@chart_types, &Atom.to_string/1))
     |> Map.put(:action, :validate)
   end
 
-  defp validate_render(changeset, attrs) do
-    changeset
-    |> cast(attrs, [:chart_type])
-    |> validate_required([:chart_type])
-    |> validate_inclusion(:chart_type, Enum.map(@chart_types, &Atom.to_string/1))
-    |> Map.put(:action, :validate)
+  defp build_charts(changeset) do
+    time_unit = get_field(changeset, :time_unit)
+    log_count = get_field(changeset, :log_count)
+    chart_type = get_field(changeset, :chart_type)
+
+    {date_keys, chart_series} =
+      GrowthReport.build_series(time_unit, log_count)
+
+    Enum.map(chart_series, fn %{title: title, series: series} ->
+      LiveChartsHelper.generate_multi_series_maps_chart(
+        series,
+        date_keys,
+        LiveChartsHelper.to_chart_type!(chart_type),
+        title
+      )
+    end)
   end
 end
