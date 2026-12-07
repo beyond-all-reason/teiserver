@@ -9,6 +9,7 @@ defmodule TeiserverWeb.Battle.MatchLive.Show do
   alias Teiserver.Config
   alias Teiserver.Game
   alias Teiserver.Game.MatchRatingLib
+  alias Teiserver.Helper.NumberHelper
   alias Teiserver.Helper.StylingHelper
   alias Teiserver.Telemetry
 
@@ -40,14 +41,26 @@ defmodule TeiserverWeb.Battle.MatchLive.Show do
   end
 
   @impl Phoenix.LiveView
-  def handle_params(%{"id" => id} = params, _url, socket) do
-    socket =
-      socket
-      |> assign(:id, String.to_integer(id))
-      |> get_match()
-      |> assign(:tab, socket.assigns.live_action)
+  def handle_params(%{"id" => raw_id} = params, _url, socket) do
+    with {:ok, id} <- NumberHelper.strict_int_parse(raw_id),
+         match when match != nil <- Battle.get_match(id, preload: [:members_and_users, :founder]) do
+      socket =
+        socket
+        |> assign(:id, id)
+        |> get_match(match)
+        |> assign(:tab, socket.assigns.live_action)
 
-    {:noreply, apply_action(socket, socket.assigns.live_action, params)}
+      {:noreply, apply_action(socket, socket.assigns.live_action, params)}
+    else
+      _error ->
+        socket = assign(socket, :match, nil)
+        {:noreply, apply_action(socket, socket.assigns.live_action, params)}
+    end
+  end
+
+  defp apply_action(%{assigns: %{match: nil}} = socket, _action, _params) do
+    socket
+    |> assign(:page_title, "Not found")
   end
 
   defp apply_action(%{assigns: %{match_name: match_name}} = socket, :overview, _params) do
@@ -84,16 +97,13 @@ defmodule TeiserverWeb.Battle.MatchLive.Show do
   #   {:noreply, assign(socket, :tab, tab)}
   # end
 
-  defp get_match(
-         %{assigns: %{id: id}} =
-           socket
-       ) do
-    if connected?(socket) do
-      match =
-        Battle.get_match!(id,
-          preload: [:members_and_users, :founder]
-        )
+  defp get_match(%{assigns: %{id: id}} = socket) do
+    match = Battle.get_match(id, preload: [:members_and_users, :founder])
+    get_match(socket, match)
+  end
 
+  defp get_match(socket, match) do
+    if connected?(socket) do
       match_name = MatchLib.make_match_name(match)
 
       # For unprocessed or unrated matches this will return %{}
