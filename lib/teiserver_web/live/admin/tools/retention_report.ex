@@ -17,7 +17,6 @@ defmodule TeiserverWeb.AdminLive.Tools.RetentionReport do
      |> assign(
        page_title: "Retention report",
        max_key: 0,
-       play_retention_grouping: %{},
        user_count: 0
      )}
   end
