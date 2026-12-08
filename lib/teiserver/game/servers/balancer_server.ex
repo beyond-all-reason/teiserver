@@ -144,7 +144,7 @@ defmodule Teiserver.Game.BalancerServer do
   @spec make_balance(non_neg_integer(), T.balance_server_state(), list()) ::
           {map(), T.balance_server_state()}
   defp make_balance(team_count, state, opts) do
-    players = Battle.list_lobby_players(state.lobby_id)
+    players = Battle.list_lobby_players(state.lobby_id) || []
     make_balance(team_count, state, opts, players)
   end
 
