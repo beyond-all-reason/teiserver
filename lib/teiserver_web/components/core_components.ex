@@ -139,6 +139,8 @@ defmodule TeiserverWeb.CoreComponents do
     <div
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
+      phx-hook="AutoCloseToast"
+      data-timeout={@kind != :error && "3500"}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
       aria-live="assertive"
