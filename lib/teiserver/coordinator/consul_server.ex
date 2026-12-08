@@ -33,7 +33,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   @always_allow ~w(status s y n follow joinq leaveq splitlobby afks roll password?)
   @boss_commands ~w(balancealgorithm gatekeeper welcome-message reset-approval rename minchevlevel maxchevlevel resetchevlevels resetratinglevels minratinglevel maxratinglevel setratinglevels quantum fixids)
   @host_commands ~w(specunready makeready settag speclock forceplay lobbyban lobbybanmult unban forcespec lock unlock makebalance set-config-teaser)
-  @moderator_commands ~w(shuffle)
+  @moderator_commands ~w(shuffle success cancelsplit dosplit specafk backofthequeue vip pull bstatus force_party timeout lobbykick lobbyban lobbybanmult reset)
   @event_organiser_commands ~w(playerlimit)
   @all_commands @always_allow ++
                   @boss_commands ++
