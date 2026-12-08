@@ -102,6 +102,7 @@ defmodule Teiserver.Account.RoleLib do
       icon: "fa-solid fa-scale-unbalanced",
       contains: [
         "Moderator",
+        "Event Organizer",
         "Reviewer",
         "Contributor",
         "Overwatch",
@@ -120,6 +121,7 @@ defmodule Teiserver.Account.RoleLib do
       icon: "fa-solid fa-gavel",
       contains: [
         "Reviewer",
+        "Event Organizer",
         "Contributor",
         "Overwatch",
         "BAR+",
@@ -157,6 +159,7 @@ defmodule Teiserver.Account.RoleLib do
         "Admin",
         "Senior moderator",
         "Moderator",
+        "Event Organizer",
         "Reviewer",
         "Technician",
         "Contributor",
@@ -177,6 +180,7 @@ defmodule Teiserver.Account.RoleLib do
       contains: [
         "Senior moderator",
         "Moderator",
+        "Event Organizer",
         "Reviewer",
         "Technician",
         "Contributor",

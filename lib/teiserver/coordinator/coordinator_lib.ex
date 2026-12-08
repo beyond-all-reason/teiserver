@@ -246,7 +246,7 @@ Multiple locks can be engaged at the same time
     case group do
       :everybody -> true
       :host -> Auth.admin?(user) or Auth.moderator?(user) or host
-      :moderator -> Auth.admin?(user) or Auth.moderator?(user)
+      :moderator -> Auth.moderator?(user)
       :event_organiser -> Auth.is_event_organizer?(user)
       _other -> false
     end

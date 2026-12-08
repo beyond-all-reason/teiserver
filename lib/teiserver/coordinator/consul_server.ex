@@ -34,7 +34,10 @@ defmodule Teiserver.Coordinator.ConsulServer do
   @boss_commands ~w(balancealgorithm gatekeeper welcome-message reset-approval rename minchevlevel maxchevlevel resetchevlevels resetratinglevels minratinglevel maxratinglevel setratinglevels quantum fixids)
   @host_commands ~w(specunready makeready settag speclock forceplay lobbyban lobbybanmult unban forcespec lock unlock makebalance set-config-teaser)
   @moderator_commands ~w(shuffle)
-  @event_organizer_commands ~w(playerlimit)
+  @event_organiser_commands ~w(playerlimit)
+  @all_commands @always_allow ++
+                  @boss_commands ++
+                  @host_commands ++ @moderator_commands ++ @event_organiser_commands
 
   # @handled_by_lobby ~w(explain)
   @splitter "########################################"
@@ -1069,7 +1072,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       Enum.member?(@moderator_commands, cmd.command) and is_moderator ->
         true
 
-      Enum.member?(@event_organizer_commands, cmd.command) and Auth.is_event_organizer?(senderid) ->
+      Enum.member?(@event_organiser_commands, cmd.command) and Auth.is_event_organizer?(senderid) ->
         true
 
       Enum.member?(@host_commands, cmd.command) and is_host ->
@@ -1098,7 +1101,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
         false
 
-      not Enum.member?(@host_commands ++ @boss_commands, cmd.command) ->
+      not Enum.member?(@all_commands, cmd.command) ->
         ChatLib.sayprivateex(
           state.coordinator_id,
           cmd.senderid,
@@ -1112,6 +1115,13 @@ defmodule Teiserver.Coordinator.ConsulServer do
       # conditional messages explaining why a command is sometimes allowed and sometimes
       # not allowed
       true ->
+        ChatLib.sayprivateex(
+          state.coordinator_id,
+          cmd.senderid,
+          "You do not have permission to use the '#{cmd.command}'",
+          state.lobby_id
+        )
+
         false
     end
   end
