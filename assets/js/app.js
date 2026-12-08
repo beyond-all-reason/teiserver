@@ -7,6 +7,7 @@ import { LiveSocket } from "phoenix_live_view"
 import topbar from "../vendor/topbar_tw"
 import LiveCharts from "live_charts"
 import CommandPalette from "./hooks/command_palette"
+import AutoCloseToast from "./hooks/auto_close_toast"
 import ServerClock
  from "./hooks/server_clock"
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
@@ -16,6 +17,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   // your other hooks...
   // e.g. SomeCustomHook,
   CommandPalette,
+  AutoCloseToast,
   ServerClock,
   
   // Expand LiveCharts hooks at the end
