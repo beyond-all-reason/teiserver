@@ -40,6 +40,7 @@ defmodule Teiserver.Protocols.SpringIn do
     "LuaLobby Chobby" => :partial,
     "skylobby" => :partial,
     "modlobby" => :partial,
+    "barchat" => :partial,
     "SLTS Client d" => :none
   }
 
