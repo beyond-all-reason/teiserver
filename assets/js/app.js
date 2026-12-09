@@ -19,7 +19,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   CommandPalette,
   AutoCloseToast,
   ServerClock,
-  
+
   // Expand LiveCharts hooks at the end
   ...LiveCharts.Hooks,
   }
