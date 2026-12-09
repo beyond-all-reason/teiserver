@@ -54,7 +54,12 @@
 
 <div class="flex">
   <div class="flex-1 px-4">
-    <UserComponents.show_tabset scope={@scope} tab={@tab1} set="1" />
+    <UserComponents.show_tabset
+      scope={@scope}
+      tab={@tab1}
+      set="1"
+      user_notes_count={@user_notes_count}
+    />
 
     <div :if={@user}>
       <UserComponents.show_details
@@ -93,7 +98,12 @@
     </div>
   </div>
   <div :if={@user} class="flex-1 px-4">
-    <UserComponents.show_tabset scope={@scope} tab={@tab2} set="2" />
+    <UserComponents.show_tabset
+      scope={@scope}
+      tab={@tab2}
+      set="2"
+      user_notes_count={@user_notes_count}
+    />
 
     <div :if={@user}>
       <UserComponents.show_details

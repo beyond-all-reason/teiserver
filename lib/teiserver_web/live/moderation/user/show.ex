@@ -50,6 +50,7 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
 
       user_stats = Account.get_user_stat_data(user.id)
       client = Account.get_client_by_id(user.id)
+      user_notes_count = get_user_notes_count(user.id)
 
       socket
       |> assign(
@@ -60,7 +61,8 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
         user_id: id,
         has_active_mfa?: has_active_mfa?(user.id),
         has_mfa_role?: Auth.contains_mfa_role?(user.roles),
-        role_data: RoleLib.grouped_role_data()
+        role_data: RoleLib.grouped_role_data(),
+        user_notes_count: user_notes_count
       )
       |> switch_tab(tab1, "1")
       |> switch_tab(@tab2_default, "2")
@@ -85,6 +87,7 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
   def handle_params(%{"id" => id}, _url, socket) do
     socket
     |> assign(
+      user_notes_count: 0,
       user: nil,
       page_title: "User details",
       alerts: [],
@@ -273,6 +276,14 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
         |> put_flash(:error, "Unable to send password reset email")
         |> noreply()
     end
+  end
+
+  defp get_user_notes_count(nil), do: 0
+
+  defp get_user_notes_count(user_id) do
+    UserNoteQueries.user_notes()
+    |> UserNoteQueries.where_user_id(user_id)
+    |> Repo.aggregate(:count)
   end
 
   defp set_user_alerts(%Socket{assigns: %{user: nil}} = socket), do: socket
