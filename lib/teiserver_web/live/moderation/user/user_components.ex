@@ -363,6 +363,7 @@ defmodule TeiserverWeb.ModerationLive.UserComponents do
 
   attr :tab, :string
   attr :set, :string
+  attr :user_notes_count, :integer
   attr :scope, Scope
 
   def show_tabset(assigns) do
@@ -385,7 +386,7 @@ defmodule TeiserverWeb.ModerationLive.UserComponents do
         phx-value-tab="notes"
         phx-value-tabset={@set}
       >
-        Notes
+        Notes ({@user_notes_count})
       </a>
 
       <a
