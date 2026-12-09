@@ -112,8 +112,6 @@ defmodule Teiserver.Protocols.SpringIn do
       if String.valid?(data) do
         parse_in_message(data)
       else
-        Logger.error("Invalid characters in data: '#{data}'")
-
         nil
       end
 
@@ -147,12 +145,12 @@ defmodule Teiserver.Protocols.SpringIn do
           end
 
         nil ->
-          Logger.debug("Bad match on command: '#{data}'")
+          :telemetry.execute([:spring, :invalid_command], %{count: 1})
           state
       end
 
     if state == nil do
-      throw("nil state returned while handling: #{data}")
+      throw("nil state returned")
     end
 
     %{state | last_msg: System.system_time(:second), last_message_invalid: false}
