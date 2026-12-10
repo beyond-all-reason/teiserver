@@ -7,14 +7,23 @@
 <SiteConfigComponents.search_form params={%{}} />
 
 <table class="table table-sm table-zebra" id="site_config-table">
+  <thead>
+    <th>config</th>
+    <th>value</th>
+    <th>description</th>
+    <th></th>
+    <th></th>
+  </thead>
+
   <tbody>
     <%= for {group_name, group_configs} <- @site_configs do %>
       <tr>
-        <td colspan="4" class="font-bold text-lg pt-4 bg-secondary/10">{group_name}</td>
+        <td colspan="5" class="font-bold text-lg pt-4 bg-secondary/10">{group_name}</td>
       </tr>
       <tr :for={config <- group_configs} id={"row-#{StringHelper.safe_name(config.key)}"}>
         <td>{config.label}</td>
         <td>{@values[config.key]}</td>
+        <td>{config.description}</td>
         <td>
           <.link
             patch={~p"/admin/site_config/#{config.key}/edit"}
