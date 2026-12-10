@@ -59,12 +59,15 @@
     {Calendar.strftime(user.inserted_at, "%Y-%m-%d")}
   </:col>
   <:action :let={user}>
-    <div class={[
-      not String.contains?(@preferences.show_link, "button") && "sr-only",
-      "btn btn-info btn-outline btn-xs me-2"
-    ]}>
-      <.link navigate={~p"/moderation/users/#{user}"}>Show</.link>
-    </div>
+    <.link
+      class={[
+        not String.contains?(@preferences.show_link, "button") && "sr-only",
+        "btn btn-info btn-outline btn-xs me-2"
+      ]}
+      navigate={~p"/moderation/users/#{user}"}
+    >
+      Show
+    </.link>
   </:action>
 </.table>
 
