@@ -635,6 +635,12 @@ defmodule TeiserverWeb.ModerationLive.UserComponents do
           <Fontawesome.icon icon={Teiserver.Account.ClientLib.icon()} style="solid" /> Client view
         </.button>
       </.link>
+
+      <.link :if={@user.smurf_of_id} href={~p"/moderation/users/#{@user.smurf_of_id}"}>
+        <.button class="m-1 btn btn-primary btn-soft ">
+          <Fontawesome.icon icon="fa-copy" style="solid" /> See origin
+        </.button>
+      </.link>
       <br /><br />
 
       <h3 class="font-bold text-lg">Edit details</h3>
