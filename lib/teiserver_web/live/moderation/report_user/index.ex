@@ -41,7 +41,7 @@ defmodule TeiserverWeb.ModerationLive.ReportUser.Index do
 
   def handle_params(_params, _url, socket) do
     socket
-    |> assign(stage: :user)
+    |> assign(stage: :user, result: nil)
     |> noreply()
   end
 
