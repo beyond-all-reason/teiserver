@@ -95,6 +95,9 @@ defmodule TeiserverWeb.ModerationLive.User.FormDiscordComponent do
           {:error, error} ->
             {:error, error}
 
+          %Changeset{valid?: false} = changeset ->
+            {:error, changeset}
+
           false ->
             # user requesting the action has insufficient permissions
             {:error, :not_allowed}
@@ -114,6 +117,9 @@ defmodule TeiserverWeb.ModerationLive.User.FormDiscordComponent do
 
       {:error, %Ecto.Changeset{} = changeset} ->
         {:noreply, assign(socket, form: to_form(changeset, action: :validate))}
+      {:error, _error} ->
+        notify_parent(:something_went_wrong)
+         {:noreply, socket}
     end
   end
 

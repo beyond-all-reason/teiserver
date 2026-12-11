@@ -280,11 +280,17 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
   end
 
   @impl LiveView
-  def handle_info({TeiserverWeb.ModerationLive.User.FormDiscordComponent, :not_allowed}, socket) do
+  def handle_info({_module, :not_allowed}, socket) do
     {:noreply,
      socket
      |> clear_flash(:error)
      |> put_flash(:error, "You are not allowed to perform this action.")}
+  end
+  def handle_info({_module, :something_went_wrong}, socket) do
+    {:noreply,
+     socket
+     |> clear_flash(:error)
+     |> put_flash(:error, "Something went wrong, try again later.")}
   end
 
   def handle_info(_msg, socket) do
