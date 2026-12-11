@@ -672,6 +672,16 @@ defmodule TeiserverWeb.ModerationLive.UserComponents do
         </.button>
       </.link>
 
+      <.link
+        :if={allow?(@scope, "Senior moderator")}
+        navigate={~p"/moderation/users/#{@user.id}/edit/discord"}
+        phx-click={JS.push_focus()}
+      >
+        <.button class="m-1 btn btn-primary">
+          <Fontawesome.icon icon="fa-brands fa-discord" style="solid" /> Discord ID
+        </.button>
+      </.link>
+
       <br /><br />
       <h3 class="font-bold text-lg">Actions</h3>
       <.button class="m-1 btn btn-primary" phx-click="refresh-user">

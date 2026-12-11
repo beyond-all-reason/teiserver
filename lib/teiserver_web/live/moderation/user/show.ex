@@ -12,6 +12,7 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
   alias Teiserver.Helper.QueryHelpers
   alias Teiserver.Logging.AuditLogQueries
   alias Teiserver.Moderation.RefreshUserRestrictionsTask
+  alias TeiserverWeb.ModerationLive.User.FormDiscordComponent
   alias TeiserverWeb.ModerationLive.User.FormEmailComponent
   alias TeiserverWeb.ModerationLive.User.FormNameComponent
   alias TeiserverWeb.ModerationLive.User.FormRolesComponent
@@ -278,6 +279,18 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
     end
   end
 
+  @impl LiveView
+  def handle_info({TeiserverWeb.ModerationLive.User.FormDiscordComponent, :not_allowed}, socket) do
+    {:noreply,
+     socket
+     |> clear_flash(:error)
+     |> put_flash(:error, "You are not allowed to perform this action.")}
+  end
+
+  def handle_info(_msg, socket) do
+    {:noreply, socket}
+  end
+
   defp get_user_notes_count(nil), do: 0
 
   defp get_user_notes_count(user_id) do
@@ -441,6 +454,11 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
   defp apply_action(%Socket{} = socket, :edit_roles, _params) do
     socket
     |> assign(:page_title, "Change user roles")
+  end
+
+  defp apply_action(%Socket{} = socket, :edit_discord, _params) do
+    socket
+    |> assign(:page_title, "Change user discord id")
   end
 
   defp apply_action(%Socket{} = socket, _any, _params), do: socket
