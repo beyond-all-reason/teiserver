@@ -117,6 +117,34 @@ defmodule TeiserverWeb.Moderation.UserLive.ShowTest do
       assert Account.get_user_by_id!(user.id).roles == ["Bot", "Contributor", "Trusted"]
     end
 
+    test "change discord id", %{conn: conn} do
+      discord_id = 12_345_678
+      user = AccountFixtures.user_fixture(%{discord_id: discord_id})
+
+      {:ok, live, _html} = live(conn, ~p"/moderation/users/#{user.id}/edit/discord")
+
+      live
+      |> form("#user-discord_change-form",
+        user: %{
+          discord_id: "w2c033"
+        }
+      )
+      |> render_submit()
+
+      html = live |> render()
+      assert html =~ ~s(is invalid)
+
+      assert Account.get_user_by_id!(user.id).discord_id == discord_id
+
+      new_discord_id = 876_543_21
+
+      live
+      |> form("#user-discord_change-form", user: %{discord_id: new_discord_id})
+      |> render_submit()
+
+      assert Account.get_user_by_id!(user.id).discord_id == new_discord_id
+    end
+
     test "clear smurf link - with smurf", %{conn: conn} do
       origin = AccountFixtures.user_fixture()
       smurf = AccountFixtures.user_fixture()
