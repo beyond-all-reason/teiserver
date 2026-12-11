@@ -29,7 +29,12 @@ defmodule TeiserverWeb.ModerationLive.User.FormDiscordComponent do
         phx-change="validate"
         phx-submit="save"
       >
-        <.input_tw field={@form[:discord_id]} type="text" label="New user discord ID" autocomplete="off" />
+        <.input_tw
+          field={@form[:discord_id]}
+          type="text"
+          label="New user discord ID"
+          autocomplete="off"
+        />
 
         <div class="flex space-x-2 mt-2">
           <div class="flex-1">
