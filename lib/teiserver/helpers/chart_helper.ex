@@ -174,7 +174,13 @@ defmodule Teiserver.Helper.ChartHelper do
   end
 
   defp aggregate_data(data, _no_aggregator) do
-    aggregate_data(data, %{aggregator: &Enum.sum/1})
+    aggregate_data(data, %{
+      aggregator: fn values ->
+        values
+        |> Enum.reject(&is_nil/1)
+        |> Enum.sum()
+      end
+    })
   end
 
   # In case we want to do any post-processing (e.g rounding)
