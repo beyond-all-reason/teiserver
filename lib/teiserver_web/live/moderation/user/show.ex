@@ -286,6 +286,7 @@ defmodule TeiserverWeb.ModerationLive.User.Show do
      |> clear_flash(:error)
      |> put_flash(:error, "You are not allowed to perform this action.")}
   end
+
   def handle_info({_module, :something_went_wrong}, socket) do
     {:noreply,
      socket

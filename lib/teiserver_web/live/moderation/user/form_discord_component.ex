@@ -117,9 +117,10 @@ defmodule TeiserverWeb.ModerationLive.User.FormDiscordComponent do
 
       {:error, %Ecto.Changeset{} = changeset} ->
         {:noreply, assign(socket, form: to_form(changeset, action: :validate))}
+
       {:error, _error} ->
         notify_parent(:something_went_wrong)
-         {:noreply, socket}
+        {:noreply, socket}
     end
   end
 
