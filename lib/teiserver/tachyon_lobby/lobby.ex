@@ -250,6 +250,7 @@ defmodule Teiserver.TachyonLobby.Lobby do
              | :not_in_lobby
              | :unauthorized
              | :cannot_kick_moderator
+             | :vote_in_progress
              | term()}
   def kickban(lobby_id, user_id, target_id, ban_until \\ nil) do
     caller = Account.get_user_by_id(user_id)
@@ -275,7 +276,13 @@ defmodule Teiserver.TachyonLobby.Lobby do
   end
 
   @spec appoint_boss(LT.Types.id(), User.id(), appointee_id :: User.id()) ::
-          :ok | {:error, :invalid_lobby | :not_in_lobby | :no_boss_allowed | :not_a_boss}
+          :ok
+          | {:error,
+             :invalid_lobby
+             | :not_in_lobby
+             | :no_boss_allowed
+             | :not_a_boss
+             | :vote_in_progress}
   def appoint_boss(lobby_id, user_id, appointee_id) do
     call_lobby(lobby_id, {:appoint_boss, user_id, appointee_id})
   end
@@ -965,11 +972,15 @@ defmodule Teiserver.TachyonLobby.Lobby do
         {:keep_state, data, [{:reply, from, {:error, :not_boss}}]}
 
       Enum.empty?(data.bosses) and Enum.count(data.players, &(!LBot.bot_id?(elem(&1, 0)))) > 1 ->
-        vote = new_vote(data, user_id, {:kickban, target_id, ban_until})
-        events = [%Events.StartVote{vote_state: vote}]
-        data = process_events(data, events).data
+        if data.current_vote do
+          {:keep_state, data, [{:reply, from, {:error, :vote_in_progress}}]}
+        else
+          vote = new_vote(data, user_id, {:kickban, target_id, ban_until})
+          events = [%Events.StartVote{vote_state: vote}]
+          data = process_events(data, events).data
 
-        {:keep_state, data, [{:reply, from, :ok}]}
+          {:keep_state, data, [{:reply, from, :ok}]}
+        end
 
       true ->
         data =
@@ -1014,10 +1025,15 @@ defmodule Teiserver.TachyonLobby.Lobby do
         {:keep_state, data, [{:reply, from, {:error, :not_a_boss}}]}
 
       Enum.empty?(data.bosses) and Enum.count(data.players, &(!LBot.bot_id?(elem(&1, 0)))) > 1 ->
-        vote = new_vote(data, user_id, {:appoint_boss, appointee_id})
-        events = [%Events.StartVote{vote_state: vote}]
-        data = process_events(data, events).data
-        {:keep_state, data, [{:reply, from, :ok}]}
+        if data.current_vote do
+          {:keep_state, data, [{:reply, from, {:error, :vote_in_progress}}]}
+        else
+          vote = new_vote(data, user_id, {:appoint_boss, appointee_id})
+          events = [%Events.StartVote{vote_state: vote}]
+          data = process_events(data, events).data
+
+          {:keep_state, data, [{:reply, from, :ok}]}
+        end
 
       MapSet.member?(data.bosses, appointee_id) ->
         {:keep_state, data, [{:reply, from, :ok}]}

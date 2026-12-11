@@ -1447,6 +1447,42 @@ defmodule Teiserver.TachyonLobby.LobbyTest do
       assert data.bosses == %{u2_id => %{}}
     end
 
+    test "cannot start appoint boss vote while a vote is in progress" do
+      %{id: id, users: [u2, u3 | _rest], creator_id: creator_id} =
+        setup_full_lobby([1, 1], boss_enabled?: true)
+
+      :ok = Lobby.unboss(id, creator_id, creator_id)
+      assert_receive {:lobby, ^id, {:updated, _data}}
+      :ok = Lobby.join_queue(id, u2.id)
+      assert_receive {:lobby, ^id, {:updated, _data}}
+
+      :ok = Lobby.appoint_boss(id, creator_id, u2.id)
+      assert_receive {:lobby, ^id, {:updated, %{current_vote: vote}}}
+
+      {:error, :vote_in_progress} = Lobby.appoint_boss(id, creator_id, u3.id)
+
+      {:ok, details} = LobbyProcess.get_details(id)
+      assert details.current_vote.id == vote.id
+      assert details.current_vote.action == {:appoint_boss, u2.id}
+    end
+
+    test "boss can still appoint boss while a vote is in progress" do
+      %{id: id, users: [u2, u3 | _rest], creator_id: creator_id} =
+        setup_full_lobby([1, 1], boss_enabled?: true)
+
+      :ok = Lobby.join_queue(id, u2.id)
+      assert_receive {:lobby, ^id, {:updated, _data}}
+
+      :ok = Lobby.update_properties(id, creator_id, %{map_name: "new map"})
+      assert_receive {:lobby, ^id, {:updated, %{current_vote: vote}}}
+
+      :ok = Lobby.appoint_boss(id, creator_id, u3.id)
+
+      {:ok, details} = LobbyProcess.get_details(id)
+      assert details.current_vote.id == vote.id
+      assert MapSet.member?(details.bosses, u3.id)
+    end
+
     test "leaving lobby unboss" do
       %{id: id, users: [u2 | _rest], creator_id: creator_id} =
         setup_full_lobby([1, 1], boss_enabled?: true)
@@ -2149,6 +2185,40 @@ defmodule Teiserver.TachyonLobby.LobbyTest do
       }
 
       assert_receive {:lobby, ^id, {:vote_ended, _vote_id, :cancelled}}
+    end
+
+    test "cannot start kickban vote while a vote is in progress" do
+      %{id: id, users: [u2, u3 | _rest], creator_id: creator_id} = setup_full_lobby([1, 1])
+
+      :ok = Lobby.join_queue(id, u2.id)
+      assert_receive {:lobby, ^id, {:updated, _data}}
+
+      :ok = Lobby.update_properties(id, creator_id, %{map_name: "new map"})
+      assert_receive {:lobby, ^id, {:updated, %{current_vote: vote}}}
+
+      {:error, :vote_in_progress} = Lobby.kickban(id, creator_id, u3.id)
+
+      {:ok, details} = LobbyProcess.get_details(id)
+      assert details.current_vote.id == vote.id
+      assert details.current_vote.action == {:change_map, "new map"}
+      assert is_map_key(details.spectators, u3.id)
+    end
+
+    test "boss can still kickban while a vote is in progress" do
+      %{id: id, users: [u2, u3 | _rest], creator_id: creator_id} =
+        setup_full_lobby([1, 1], boss_enabled?: true)
+
+      :ok = Lobby.join_queue(id, u2.id)
+      assert_receive {:lobby, ^id, {:updated, _data}}
+
+      :ok = Lobby.update_properties(id, creator_id, %{map_name: "new map"})
+      assert_receive {:lobby, ^id, {:updated, %{current_vote: vote}}}
+
+      :ok = Lobby.kickban(id, creator_id, u3.id)
+
+      {:ok, details} = LobbyProcess.get_details(id)
+      assert details.current_vote.id == vote.id
+      refute is_map_key(details.spectators, u3.id)
     end
 
     test "expired ban allows rejoin lobby" do

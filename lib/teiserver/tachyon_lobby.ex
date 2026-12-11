@@ -178,7 +178,13 @@ defmodule Teiserver.TachyonLobby do
   make the given player a boss. Only a boss can do that
   """
   @spec appoint_boss(id(), User.id(), appointee_id :: User.id()) ::
-          :ok | {:error, :invalid_lobby | :not_in_lobby | :no_boss_allowed | :not_a_boss}
+          :ok
+          | {:error,
+             :invalid_lobby
+             | :not_in_lobby
+             | :no_boss_allowed
+             | :not_a_boss
+             | :vote_in_progress}
   defdelegate appoint_boss(lobby_id, user_id, appointee_id), to: Lobby
 
   @spec unboss(id(), User.id(), boss_id :: User.id()) ::
@@ -197,6 +203,7 @@ defmodule Teiserver.TachyonLobby do
              | :not_in_lobby
              | :unauthorized
              | :cannot_kick_moderator
+             | :vote_in_progress
              | term()}
   defdelegate kickban(lobby_id, user_id, target_id, ban_until \\ nil), to: Lobby
 
