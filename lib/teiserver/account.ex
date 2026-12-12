@@ -261,6 +261,60 @@ defmodule Teiserver.Account do
     end)
   end
 
+  @spec get_user_stat_data_batch([User.id()]) :: %{User.id() => map()}
+  def get_user_stat_data_batch([]), do: %{}
+
+  def get_user_stat_data_batch(user_ids) do
+    from(us in UserStat,
+      where: us.user_id in ^user_ids,
+      select: {us.user_id, us.data}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  @doc """
+  Counts how many `UserStat` rows match each `{key, value}` pair in a single
+  pass over `teiserver_account_user_stats`. Non-scalar or empty values are
+  skipped.
+  """
+  @spec count_user_stat_occurrences([{String.t(), term()}]) :: %{String.t() => non_neg_integer()}
+  def count_user_stat_occurrences([]), do: %{}
+
+  def count_user_stat_occurrences(key_value_pairs) do
+    scalar_pairs =
+      Enum.flat_map(key_value_pairs, fn
+        {k, v} when is_binary(k) and k != "" and is_binary(v) and v != "" ->
+          [{k, v}]
+
+        {k, v} when is_binary(k) and k != "" and (is_number(v) or is_boolean(v)) ->
+          [{k, to_string(v)}]
+
+        _other ->
+          []
+      end)
+
+    if scalar_pairs == [] do
+      %{}
+    else
+      {keys, values} = Enum.unzip(scalar_pairs)
+
+      %{rows: rows} =
+        Repo.query!(
+          """
+          SELECT p.k, COUNT(*)
+          FROM teiserver_account_user_stats AS us
+          JOIN unnest($1::text[], $2::text[]) AS p(k, v)
+            ON us.data ->> p.k = p.v
+          GROUP BY p.k
+          """,
+          [keys, values]
+        )
+
+      Map.new(rows, fn [k, count] -> {k, count} end)
+    end
+  end
+
   defp create_user_stat(attrs) do
     %UserStat{}
     |> UserStat.changeset(attrs)
@@ -829,27 +883,37 @@ defmodule Teiserver.Account do
   end
 
   @spec smurf_search(User.t()) :: [{{String.t(), String.t()}, [SmurfKey.t()]}]
-  def smurf_search(user) do
+  def smurf_search(user, values \\ nil) do
     values =
+      case values do
+        nil ->
+          list_smurf_keys(
+            search: [
+              user_id: user.id
+            ],
+            limit: :infinity,
+            select: [:value]
+          )
+          |> Enum.map(fn %{value: value} -> value end)
+
+        list ->
+          list
+      end
+
+    if values == [] do
+      []
+    else
       list_smurf_keys(
         search: [
-          user_id: user.id
+          value_in: values,
+          not_user_id: user.id
         ],
-        limit: :infinity,
-        select: [:value]
+        preload: [:user, :type],
+        limit: :infinity
       )
-      |> Enum.map(fn %{value: value} -> value end)
-
-    list_smurf_keys(
-      search: [
-        value_in: values,
-        not_user_id: user.id
-      ],
-      preload: [:user, :type],
-      limit: :infinity
-    )
-    |> Enum.group_by(fn sk -> {sk.type.name, sk.value} end)
-    |> Enum.sort_by(fn {key, _value} -> key end, &<=/2)
+      |> Enum.group_by(fn sk -> {sk.type.name, sk.value} end)
+      |> Enum.sort_by(fn {key, _value} -> key end, &<=/2)
+    end
   end
 
   @spec smurf_key_type_query(keyword()) :: Ecto.Query.t()

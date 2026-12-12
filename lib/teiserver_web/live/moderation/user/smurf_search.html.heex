@@ -136,95 +136,93 @@
       <tr class="under-selected-user-row">
         <td colspan="18" style="height: 5px;"></td>
       </tr>
+    </tbody>
+    <tbody id="smurf-matches" phx-update="stream">
+      <tr :for={{dom_id, row} <- @streams.matches} id={dom_id}>
+        <% user = row.user
+        user_stats = row.user_stats %>
 
-      <%= for user <- @users do %>
-        <% user_stats = @stats_map[user.id]
-        games_allied = @games_allied[user.id]
-        games_vs = @games_vs[user.id] %>
+        <td>{user.name}</td>
+        <td>{user.email}</td>
+        <td>{user.data["lobby_client"]}</td>
 
-        <tr>
-          <td>{user.name}</td>
-          <td>{user.email}</td>
-          <td>{user.data["lobby_client"]}</td>
+        <td>
+          <TeiserverWeb.UserComponents.status_icon user={user} />
+        </td>
 
+        <td>{user_stats["win_rate.team"]}</td>
+        <td>{user_stats["recent_count.team"]}</td>
+        <% hours = ((user_stats["player_minutes"] || 0) / 60) |> round() %>
+        <td>
+          {"#{hours}h"}
+        </td>
+
+        <td>{row.games_allied}</td>
+        <td>{row.games_vs}</td>
+
+        <%= for type <- @key_types do %>
           <td>
-            <TeiserverWeb.UserComponents.status_icon user={user} />
+            <%= if matched = row.matched_keys[type] do %>
+              <% match = matched.match
+              user_key = matched.user_key %>
+
+              <i
+                class={"fa-fw fa-solid #{type_icons[type]} text-#{type_colours[type]}"}
+                title={"Matching key against #{date_to_str(match.last_updated, format: :ymd)}:\n#{user_key.value}"}
+              >
+              </i>
+              <span class="key-date">
+                {date_to_str(match.last_updated, format: :ymd)}/{date_to_str(
+                  user_key.last_updated,
+                  format: :ymd
+                )}
+              </span>
+            <% end %>
           </td>
+        <% end %>
 
-          <td>{user_stats["win_rate.team"]}</td>
-          <td>{user_stats["recent_count.team"]}</td>
-          <% hours = ((user_stats["player_minutes"] || 0) / 60) |> round() %>
+        <td>
+          {date_to_str(user.last_login,
+            format: :hms_or_ymd,
+            tz: @tz
+          )}
+        </td>
+
+        <td>
+          {date_to_str(user.inserted_at, format: :hms_or_ymd)}
+        </td>
+
+        <td>
+          <a
+            href={~p"/moderation/users/#{user.id}"}
+            class="btn btn-secondary btn-xs"
+          >
+            Show
+          </a>
+        </td>
+
+        <td>
+          <a
+            href={~p"/moderation/tools/time_compare?user1=#{@user.id}&user2=#{user.id}"}
+            class="btn btn-secondary btn-xs"
+          >
+            <Fontawesome.icon icon="fa-code-compare" style="regular" /> Compare
+          </a>
+        </td>
+
+        <%= if @moderator? and user.smurf_of_id == nil and @user.smurf_of_id == nil do %>
           <td>
-            {"#{hours}h"}
-          </td>
-
-          <td>{games_allied}</td>
-          <td>{games_vs}</td>
-
-          <%= for type <- @key_types do %>
-            <td>
-              <%= if Map.has_key?(@key_lookup, {type, user.id}) do %>
-                <% match = @key_lookup[{type, user.id}]
-                user_key = @user_key_lookup[match.value] %>
-
-                <i
-                  class={"fa-fw fa-solid #{type_icons[type]} text-#{type_colours[type]}"}
-                  title={"Matching key against #{date_to_str(match.last_updated, format: :ymd)}:\n#{user_key.value}"}
-                >
-                </i>
-                <span class="key-date">
-                  {date_to_str(match.last_updated, format: :ymd)}/{date_to_str(
-                    user_key.last_updated,
-                    format: :ymd
-                  )}
-                </span>
-              <% end %>
-            </td>
-          <% end %>
-
-          <td>
-            {date_to_str(user.last_login,
-              format: :hms_or_ymd,
-              tz: @tz
+            {link(raw("<i class='fa-solid fa-fw fa-link'></i> Mark as smurf of"),
+              to: ~p"/teiserver/admin/users/mark_as_smurf_of/#{@user.id}/#{user.id}",
+              method: "put",
+              class: "btn btn-xs btn-warning"
             )}
           </td>
-
-          <td>
-            {date_to_str(user.inserted_at, format: :hms_or_ymd)}
-          </td>
-
-          <td>
-            <a
-              href={~p"/moderation/users/#{user.id}"}
-              class="btn btn-secondary btn-xs"
-            >
-              Show
-            </a>
-          </td>
-
-          <td>
-            <a
-              href={~p"/moderation/tools/time_compare?user1=#{@user.id}&user2=#{user.id}"}
-              class="btn btn-secondary btn-xs"
-            >
-              <Fontawesome.icon icon="fa-code-compare" style="regular" /> Compare
-            </a>
-          </td>
-
-          <%= if @moderator? and user.smurf_of_id == nil and @user.smurf_of_id == nil do %>
-            <td>
-              {link(raw("<i class='fa-solid fa-fw fa-link'></i> Mark as smurf of"),
-                to: ~p"/teiserver/admin/users/mark_as_smurf_of/#{@user.id}/#{user.id}",
-                method: "put",
-                class: "btn btn-xs btn-warning"
-              )}
-            </td>
-          <% else  # TODO if @user.smurf_of_id == nil, link to parent? %>
-            <td></td>
-          <% end %>
-          <!-- TODO auto-bump or at least propose smurf warning number based on number of linked accounts? -->
-        </tr>
-      <% end %>
+        <% else  # TODO if @user.smurf_of_id == nil, link to parent? %>
+          <td></td>
+        <% end %>
+        <!-- TODO auto-bump or at least propose smurf warning number based on number of linked accounts? -->
+      </tr>
     </tbody>
   </table>
 
@@ -267,34 +265,32 @@
             <th>&nbsp;</th>
           </tr>
         </thead>
-        <tbody>
-          <%= for key <- @all_user_keys do %>
-            <tr>
-              <td>
-                <i class={"fa-fw fa-solid #{type_icons[key.type.name]} text-#{type_colours[key.type.name]}"}>
-                </i>
-                &nbsp; {key.type.name}
-              </td>
-              <td>
-                <%= if String.length(key.value) > 50 do %>
-                  {key.value |> String.slice(0, 50)}...
-                <% else %>
-                  {key.value}
-                <% end %>
-              </td>
-              <td>
-                {date_to_str(key.last_updated, format: :hms_or_ymd)}
-              </td>
-              <td :if={allow?(@scope, "Server")}>
-                {link("Delete",
-                  to: ~p"/teiserver/admin/users/delete_smurf_key/#{key.id}",
-                  class: "btn btn-error btn-xs",
-                  method: "delete",
-                  data: [confirm: "Are you sure?"]
-                )}
-              </td>
-            </tr>
-          <% end %>
+        <tbody id="user-smurf-keys" phx-update="stream">
+          <tr :for={{dom_id, key} <- @streams.all_user_keys} id={dom_id}>
+            <td>
+              <i class={"fa-fw fa-solid #{type_icons[key.type.name]} text-#{type_colours[key.type.name]}"}>
+              </i>
+              &nbsp; {key.type.name}
+            </td>
+            <td>
+              <%= if String.length(key.value) > 50 do %>
+                {key.value |> String.slice(0, 50)}...
+              <% else %>
+                {key.value}
+              <% end %>
+            </td>
+            <td>
+              {date_to_str(key.last_updated, format: :hms_or_ymd)}
+            </td>
+            <td :if={allow?(@scope, "Server")}>
+              {link("Delete",
+                to: ~p"/teiserver/admin/users/delete_smurf_key/#{key.id}",
+                class: "btn btn-error btn-xs",
+                method: "delete",
+                data: [confirm: "Are you sure?"]
+              )}
+            </td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -302,7 +298,7 @@
 </div>
 
 <div :if={@user} class="row mt-4">
-  <table class="table table-sm">
+  <table id="stat-occurrences-table" class="table table-sm">
     <thead>
       <tr>
         <th>Type</th>
@@ -311,27 +307,16 @@
       </tr>
     </thead>
     <tbody>
-      <% keys =
-        @user_stats
-        |> Map.filter(fn {key, _val} ->
-          String.contains?(key, "hardware") or
-            key in ["last_ip", "country", "lobby_client", "lobby_hash"]
-        end)
-        |> Map.keys()
-        |> Enum.sort() %>
-      <%= for key <- keys do %>
-        <% value = @user_stats[key] %>
+      <%= for {key, value} <- @stat_keys do %>
         <tr>
           <td>{key}</td>
           <td>{Kernel.inspect(value)}</td>
           <td>
-            {Teiserver.Account.list_user_stats(
-              search: [data_equal: {key, value}],
-              select: [:user_id],
-              limit: :infinity
-            )
-            |> Enum.count()
-            |> format_number()}
+            <.async_result :let={occurrences} assign={@stat_occurrences}>
+              <:loading>...</:loading>
+              <:failed :let={_failure}>-</:failed>
+              {Map.get(occurrences, key, 0) |> format_number()}
+            </.async_result>
           </td>
         </tr>
       <% end %>

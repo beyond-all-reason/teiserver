@@ -81,6 +81,32 @@ defmodule Teiserver.Battle do
   end
 
   @doc """
+  Returns a map of `%{other_user_id => {allied_count, vs_count}}` for matches
+  shared between `user_id` and each user in `other_user_ids`.
+  """
+  @spec count_matches_with_users(User.id(), [User.id()]) ::
+          %{User.id() => {non_neg_integer(), non_neg_integer()}}
+  def count_matches_with_users(_user_id, []), do: %{}
+
+  def count_matches_with_users(user_id, other_user_ids) do
+    from(m1 in MatchMembership,
+      join: m2 in MatchMembership,
+      on: m2.match_id == m1.match_id and m2.user_id in ^other_user_ids,
+      where: m1.user_id == ^user_id,
+      group_by: m2.user_id,
+      select: {
+        m2.user_id,
+        {
+          fragment("COUNT(*) FILTER (WHERE ? = ?)", m1.team_id, m2.team_id),
+          fragment("COUNT(*) FILTER (WHERE ? != ?)", m1.team_id, m2.team_id)
+        }
+      }
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  @doc """
   Gets a single match.
 
   Raises `Ecto.NoResultsError` if the Match does not exist.
