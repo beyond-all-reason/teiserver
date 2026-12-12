@@ -10,6 +10,8 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
 
   import Teiserver.Logging.Helpers, only: [add_audit_log: 3]
 
+  @stat_occurrence_keys ~w(last_ip country lobby_client lobby_hash)
+
   @impl LiveView
   def mount(_params, _session, socket) do
     {:ok, socket}
@@ -26,14 +28,25 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
       |> Repo.one()
 
     if UserLib.can_access_user?(user, scope) do
-      user_stats = Account.get_user_stat_data(user.id)
+      user_stats = (user.user_stat && user.user_stat.data) || %{}
+
+      stat_keys =
+        user_stats
+        |> Enum.filter(fn {key, _val} ->
+          String.contains?(key, "hardware") or key in @stat_occurrence_keys
+        end)
+        |> Enum.sort_by(&elem(&1, 0))
 
       socket
       |> assign(
         user: user,
         user_stats: user_stats,
+        stat_keys: stat_keys,
         moderator?: allow?(scope, "Moderator")
       )
+      |> assign_async(:stat_occurrences, fn ->
+        {:ok, %{stat_occurrences: Account.count_user_stat_occurrences(stat_keys)}}
+      end)
       |> get_smurf_data()
       |> noreply()
     else
@@ -75,15 +88,13 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
 
     key_count_by_type_name =
       all_user_keys
-      |> Enum.group_by(fn k -> k.type.name end, fn _key -> 1 end)
-      |> Enum.map(fn {k, vs} -> {k, Enum.count(vs)} end)
-      |> Enum.sort(&<=/2)
+      |> Enum.frequencies_by(& &1.type.name)
+      |> Enum.sort()
 
-    user_key_lookup =
-      all_user_keys
-      |> Map.new(fn k -> {k.value, k} end)
+    user_key_lookup = Map.new(all_user_keys, fn k -> {k.value, k} end)
+    key_values = Enum.map(all_user_keys, & &1.value)
 
-    matching_keys = Account.smurf_search(user)
+    matching_keys = Account.smurf_search(user, key_values)
 
     key_types =
       matching_keys
@@ -93,72 +104,55 @@ defmodule TeiserverWeb.ModerationLive.User.SmurfSearch do
 
     users =
       matching_keys
-      |> Enum.map(fn {{_type, _value}, matches} ->
-        matches
-        |> Enum.map(fn m -> m.user end)
-      end)
-      |> List.flatten()
-      |> Map.new(fn user -> {user.id, user} end)
-      |> Enum.map(fn {_id, user} -> user end)
-      |> Enum.sort_by(
-        fn user ->
-          user.last_login
-        end,
-        &>=/2
-      )
+      |> Enum.flat_map(fn {{_type, _value}, matches} -> Enum.map(matches, & &1.user) end)
+      |> Map.new(fn matched_user -> {matched_user.id, matched_user} end)
+      |> Map.values()
+      |> Enum.sort_by(& &1.last_login, &>=/2)
 
     # Next we want to know the date of the key we matched against for that user
     key_lookup =
       matching_keys
-      |> Enum.map(fn {{matched_type, _matched_value}, matches} ->
-        matches
-        |> Enum.map(fn match ->
-          {{matched_type, match.user_id}, match}
-        end)
+      |> Enum.flat_map(fn {{matched_type, _matched_value}, matches} ->
+        Enum.map(matches, fn match -> {{matched_type, match.user_id}, match} end)
       end)
-      |> List.flatten()
       |> Enum.sort_by(fn {_k, v} -> v.last_updated end, &<=/2)
       |> Map.new()
 
-    stats_map =
-      users
-      |> Map.new(fn %{id: id} ->
-        {id, Account.get_user_stat_data(id)}
-      end)
+    matched_ids = Enum.map(users, & &1.id)
+    stats_map = Account.get_user_stat_data_batch(matched_ids)
+    match_counts = Battle.count_matches_with_users(user.id, matched_ids)
 
-    games_allied =
-      users
-      |> Map.new(fn %{id: id} ->
-        {id,
-         Battle.list_matches(
-           search: [ally_opponent: {user.id, id, nil}],
-           limit: :infinity
-         )
-         |> length()}
-      end)
+    match_rows =
+      Enum.map(users, fn matched_user ->
+        {allied, vs} = Map.get(match_counts, matched_user.id, {0, 0})
 
-    games_vs =
-      users
-      |> Map.new(fn %{id: id} ->
-        {id,
-         Battle.list_matches(
-           search: [ally_opponent: {user.id, nil, id}],
-           limit: :infinity
-         )
-         |> length()}
+        matched_keys =
+          Map.new(key_types, fn type ->
+            entry =
+              case Map.get(key_lookup, {type, matched_user.id}) do
+                nil -> nil
+                match -> %{match: match, user_key: user_key_lookup[match.value]}
+              end
+
+            {type, entry}
+          end)
+
+        %{
+          id: matched_user.id,
+          user: matched_user,
+          user_stats: Map.get(stats_map, matched_user.id, %{}),
+          games_allied: allied,
+          games_vs: vs,
+          matched_keys: matched_keys
+        }
       end)
 
     socket
     |> assign(
       key_types: key_types,
-      key_count_by_type_name: key_count_by_type_name,
-      key_lookup: key_lookup,
-      user_key_lookup: user_key_lookup,
-      users: users,
-      all_user_keys: all_user_keys,
-      stats_map: stats_map,
-      games_allied: games_allied,
-      games_vs: games_vs
+      key_count_by_type_name: key_count_by_type_name
     )
+    |> stream(:matches, match_rows, reset: true)
+    |> stream(:all_user_keys, all_user_keys, reset: true)
   end
 end
