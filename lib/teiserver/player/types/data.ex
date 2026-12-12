@@ -18,8 +18,7 @@ defmodule Teiserver.Player.Types.Data do
     conn_pid: nil,
     user_subscriptions: MapSet.new(),
     battle: nil,
-    lobby: nil,
-    lobby_list_subscription: nil
+    lobby: nil
   ]
 
   @type matchmaking_state ::
@@ -36,12 +35,6 @@ defmodule Teiserver.Player.Types.Data do
           party: PT.PartyState.t(),
           user_subscriptions: MapSet.t(User.id()),
           battle: PT.BattleState.t() | nil,
-          lobby: nil | %{id: TachyonLobby.id()},
-          lobby_list_subscription:
-            nil
-            | %{
-                timer_ref: :timer.tref(),
-                lobbies: %{TachyonLobby.id() => %{counter: integer(), changes: map()}}
-              }
+          lobby: nil | %{id: TachyonLobby.id()}
         }
 end

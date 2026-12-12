@@ -16,7 +16,8 @@ defmodule Teiserver.TachyonLobby.System do
     children = [
       TachyonLobby.Registry,
       TachyonLobby.Supervisor,
-      TachyonLobby.ListMonitor
+      TachyonLobby.ListMonitor,
+      TachyonLobby.ListBroadcaster
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

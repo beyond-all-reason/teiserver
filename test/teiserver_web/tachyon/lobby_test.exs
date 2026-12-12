@@ -1,11 +1,10 @@
 defmodule TeiserverWeb.Tachyon.LobbyTest do
   alias ExUnit.Callbacks
   alias Teiserver.AssetFixtures
-  alias Teiserver.Player
-  alias Teiserver.Player.Session
   alias Teiserver.Support.Tachyon
   alias Teiserver.TachyonBattle
   alias Teiserver.TachyonLobby
+  alias Teiserver.TachyonLobby.ListBroadcaster
   alias Teiserver.TachyonLobby.Lobby
 
   use TeiserverWeb.ConnCase
@@ -712,8 +711,8 @@ defmodule TeiserverWeb.Tachyon.LobbyTest do
       {Tachyon, :setup_autohost}
     ]
 
-    test "subscribe list updates", %{client: client, user: user} do
-      subscribe_lobby_list!(client, user.id)
+    test "subscribe list updates", %{client: client} do
+      subscribe_lobby_list!(client)
 
       %{"commandId" => "lobby/listReset", "data" => %{"lobbies" => %{}}} =
         Tachyon.recv_message!(client)
@@ -796,7 +795,7 @@ defmodule TeiserverWeb.Tachyon.LobbyTest do
     end
 
     test "start battle", %{client: client} = ctx do
-      subscribe_lobby_list!(client, ctx[:user].id)
+      subscribe_lobby_list!(client)
       %{"commandId" => "lobby/listReset"} = Tachyon.recv_message!(client)
 
       # create lobby with another client so that only list updates are sent to
@@ -842,12 +841,12 @@ defmodule TeiserverWeb.Tachyon.LobbyTest do
       assert update[lobby_id]["currentBattle"] == nil
     end
 
-    test "avoid duplicate subscription", %{client: client, user: user} do
+    test "avoid duplicate subscription", %{client: client} do
       # create lobby with another client so that only list updates are sent to
       # the original client, it makes the tests a bit simpler
       {:ok, ctx2} = Tachyon.setup_client()
 
-      subscribe_lobby_list!(client, user.id)
+      subscribe_lobby_list!(client)
 
       %{"commandId" => "lobby/listReset"} = Tachyon.recv_message!(client)
 
@@ -999,16 +998,14 @@ defmodule TeiserverWeb.Tachyon.LobbyTest do
     {:ok, game: game, engine: engine}
   end
 
-  defp subscribe_lobby_list!(client, user_id) do
+  defp subscribe_lobby_list!(client) do
     %{"status" => "success"} = Tachyon.subscribe_lobby_list!(client)
-    Callbacks.start_link_supervised!({Task, fn -> continuously_flush_list_updates(user_id) end})
+    Callbacks.start_link_supervised!({Task, &continuously_flush_list_updates/0})
   end
 
-  defp continuously_flush_list_updates(user_id) do
-    Player.lookup_session(user_id)
-    |> Session.flush_lobby_list_updates()
-
+  defp continuously_flush_list_updates do
+    ListBroadcaster.flush()
     :timer.sleep(10)
-    continuously_flush_list_updates(user_id)
+    continuously_flush_list_updates()
   end
 end
