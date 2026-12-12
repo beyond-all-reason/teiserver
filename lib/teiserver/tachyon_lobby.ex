@@ -25,6 +25,11 @@ defmodule Teiserver.TachyonLobby do
     Registry.list_lobbies()
   end
 
+  @spec list_encoded() :: %{id() => struct()}
+  def list_encoded do
+    Registry.list_lobbies_encoded()
+  end
+
   defdelegate routing_key(id), to: Lobby
   defdelegate gen_id(), to: Lobby
 

@@ -89,8 +89,7 @@ defmodule Teiserver.Player.Session do
       user_subscriptions: MapSet.new(),
       party: %PT.PartyState{},
       battle: nil,
-      lobby: nil,
-      lobby_list_subscription: nil
+      lobby: nil
     }
   end
 
@@ -530,23 +529,6 @@ defmodule Teiserver.Player.Session do
   @spec lobby_join_battle(User.id()) :: :ok | {:error, reason :: term}
   def lobby_join_battle(user_id) do
     user_id |> via_tuple() |> GenServer.call({:lobby, :join_battle})
-  end
-
-  @spec subscribe_lobby_list(User.id()) :: {:ok, %{TachyonLobby.id() => LT.ListOverview.t()}}
-  def subscribe_lobby_list(user_id) do
-    user_id |> via_tuple() |> GenServer.call({:lobby, :subscribe_list})
-  end
-
-  @spec unsubscribe_lobby_list(User.id()) :: :ok
-  def unsubscribe_lobby_list(user_id) do
-    user_id |> via_tuple() |> GenServer.call({:lobby, :unsubscribe_list})
-  end
-
-  @doc """
-  Used in test to force the batched updates to be sent without having to wait
-  """
-  def flush_lobby_list_updates(session_pid) do
-    send(session_pid, :flush_lobby_list_updates)
   end
 
   ################################################################################
@@ -1174,37 +1156,6 @@ defmodule Teiserver.Player.Session do
     end
   end
 
-  def handle_call({:lobby, :subscribe_list}, _from, %PT.Data{} = state) do
-    if state.lobby_list_subscription == nil do
-      list = TachyonLobby.subscribe_updates()
-
-      lobbies =
-        Enum.map(list, fn {id, %LT.ListOverview{counter: counter}} ->
-          {id, %{counter: counter, changes: %{}}}
-        end)
-        |> Enum.into(%{})
-
-      {:ok, ref} = :timer.seconds(5) |> :timer.send_interval(:flush_lobby_list_updates)
-      subscription_state = %{timer_ref: ref, lobbies: lobbies}
-
-      {:reply, {:ok, list}, %{state | lobby_list_subscription: subscription_state}}
-    else
-      list = TachyonLobby.list()
-      {:reply, {:ok, list}, state}
-    end
-  end
-
-  def handle_call({:lobby, :unsubscribe_list}, _from, %PT.Data{} = state) do
-    TachyonLobby.unsubscribe_updates()
-
-    if state.lobby_list_subscription != nil do
-      :timer.cancel(state.lobby_list_subscription.timer_ref)
-      {:reply, :ok, %{state | lobby_list_subscription: nil}}
-    else
-      {:reply, :ok, state}
-    end
-  end
-
   @impl GenServer
   def handle_cast(
         {:matchmaking, {:notify_found, queue_id, room_pid, timeout_ms}},
@@ -1725,86 +1676,6 @@ defmodule Teiserver.Player.Session do
 
   def handle_info({:lobby, lobby_id, event}, %PT.Data{} = state) do
     state = send_to_player(state, {:lobby, lobby_id, event})
-    {:noreply, state}
-  end
-
-  def handle_info(:flush_lobby_list_updates, %PT.Data{} = state)
-      when state.lobby_list_subscription == nil,
-      do: {:noreply, state}
-
-  def handle_info(:flush_lobby_list_updates, %PT.Data{} = state) do
-    {lobbies, changes} =
-      Enum.reduce(state.lobby_list_subscription.lobbies, {%{}, %{}}, fn {lobby_id, data},
-                                                                        {lobbies, changes} ->
-        new_lobbies =
-          if data.changes == nil,
-            do: lobbies,
-            else: Map.put(lobbies, lobby_id, %{counter: data.counter, changes: %{}})
-
-        new_changes =
-          if data.changes == %{},
-            do: changes,
-            else: Map.put(changes, lobby_id, data.changes)
-
-        {new_lobbies, new_changes}
-      end)
-
-    if changes != %{} do
-      message = {:lobby_list, {:update_lobbies, changes}}
-      send_to_player!(message, state)
-    end
-
-    state = put_in(state.lobby_list_subscription.lobbies, lobbies)
-
-    {:noreply, state}
-  end
-
-  def handle_info(
-        %{
-          topic: "teiserver_tachyonlobby_list",
-          lobby_id: lobby_id
-        } = ev,
-        state
-      ) do
-    if state.lobby_list_subscription == nil do
-      {:noreply, state}
-    else
-      stale? =
-        with true <- ev.event != :remove_lobby,
-             lobby_state when lobby_state != nil <-
-               state.lobby_list_subscription.lobbies[lobby_id],
-             true <- lobby_state.counter >= ev.counter do
-          true
-        else
-          _nil_or_false -> false
-        end
-
-      if stale?, do: {:noreply, state}, else: do_handle_lobby_list_event(ev, state)
-    end
-  end
-
-  def do_handle_lobby_list_event(ev, %PT.Data{} = state) do
-    state =
-      case ev do
-        %{event: :add_lobby, overview: %LT.ListOverview{} = overview} ->
-          initial = %{counter: ev.counter, changes: Map.from_struct(overview)}
-          put_in(state.lobby_list_subscription.lobbies[ev.lobby_id], initial)
-
-        %{event: :update_lobby, changes: changes} ->
-          update_in(state.lobby_list_subscription.lobbies[ev.lobby_id], fn data ->
-            %{counter: ev.counter, changes: Map.merge(data.changes, changes)}
-          end)
-
-        %{event: :remove_lobby, lobby_id: lobby_id} ->
-          put_in(state.lobby_list_subscription.lobbies[lobby_id], %{
-            counter: -1,
-            changes: nil
-          })
-
-        _unknown ->
-          raise "Unknow lobby_list event: #{inspect(ev.event)} -- #{inspect(ev)}"
-      end
-
     {:noreply, state}
   end
 

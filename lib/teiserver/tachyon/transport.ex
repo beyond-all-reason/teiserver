@@ -337,6 +337,9 @@ defmodule Teiserver.Tachyon.Transport do
       {:event, cmd_id, _payload, _state} ->
         [cmd_id]
 
+      {:encoded_event, cmd_id, _frame, _state} ->
+        [cmd_id]
+
       _other ->
         []
     end
@@ -361,6 +364,9 @@ defmodule Teiserver.Tachyon.Transport do
       {:event, cmd_id, payload, state} ->
         message = Schema.event(cmd_id, payload) |> Jason.encode!()
         {:push, {:text, message}, %{conn_state | handler_state: state}}
+
+      {:encoded_event, _cmd_id, frame, state} ->
+        {:push, {:text, frame}, %{conn_state | handler_state: state}}
 
       {:response, state} ->
         message = Schema.response(command_id, message_id)

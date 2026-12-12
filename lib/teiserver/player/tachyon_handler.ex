@@ -23,6 +23,8 @@ defmodule Teiserver.Player.TachyonHandler do
   alias Teiserver.Player.Types, as: PT
   alias Teiserver.Tachyon.Handler
   alias Teiserver.Tachyon.Schema
+  alias Teiserver.TachyonLobby
+  alias Teiserver.TachyonLobby.ListBroadcaster
   alias Teiserver.TachyonLobby.Types, as: LT
   alias TeiserverWeb.Tachyon.Versioning
 
@@ -46,7 +48,8 @@ defmodule Teiserver.Player.TachyonHandler do
               version: Versioning.version(),
               status: :admitted,
               sess_monitor: reference(),
-              pending_responses: Handler.pending_responses()
+              pending_responses: Handler.pending_responses(),
+              lobby_list_subscribed_at: integer() | nil
             }
 
   @impl Handler
@@ -97,6 +100,7 @@ defmodule Teiserver.Player.TachyonHandler do
       |> Map.put(:status, :admitted)
       |> Map.put(:sess_monitor, sess_monitor)
       |> Map.put(:pending_responses, Map.get(state, :pending_responses, %{}))
+      |> Map.put(:lobby_list_subscribed_at, nil)
 
     event = build_user_self_event(state.user, sess_state)
     {:event, "user/self", event, new_state}
@@ -274,16 +278,16 @@ defmodule Teiserver.Player.TachyonHandler do
     {:event, "lobby/left", data, state}
   end
 
-  def handle_info({:lobby_list, {:update_lobbies, changes}}, state) do
-    data = %{
-      lobbies:
-        Enum.map(changes, fn {id, change} ->
-          {id, lobby_overview_to_tachyon(id, change)}
-        end)
-        |> Enum.into(%{})
-    }
+  def handle_info(
+        {:lobby_list_updated, flushed_at, frame},
+        %{lobby_list_subscribed_at: subscribed_at} = state
+      )
+      when is_integer(subscribed_at) and flushed_at >= subscribed_at do
+    {:encoded_event, "lobby/listUpdated", frame, state}
+  end
 
-    {:event, "lobby/listUpdated", data, state}
+  def handle_info({:lobby_list_updated, _flushed_at, _frame}, state) do
+    {:ok, state}
   end
 
   def handle_info({:timeout, message_id}, state)
@@ -1055,24 +1059,21 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/subscribeList", "request", _msg_id, _msg, state) do
-    case Session.subscribe_lobby_list(state.user.id) do
-      {:ok, list} ->
-        ev =
-          Schema.event("lobby/listReset", %{
-            lobbies:
-              Enum.map(list, fn {id, overview} ->
-                {id, lobby_overview_to_tachyon(id, overview)}
-              end)
-              |> Enum.into(%{})
-          })
-
-        {:response, {nil, [ev]}, state}
+    if state.lobby_list_subscribed_at == nil do
+      ListBroadcaster.subscribe()
     end
+
+    subscribed_at = System.monotonic_time()
+    ev = Schema.event("lobby/listReset", %{lobbies: TachyonLobby.list_encoded()})
+    {:response, {nil, [ev]}, %{state | lobby_list_subscribed_at: subscribed_at}}
   end
 
   def handle_command("lobby/unsubscribeList", "request", _msg_id, _msg, state) do
-    :ok = Session.unsubscribe_lobby_list(state.user.id)
-    {:response, state}
+    if state.lobby_list_subscribed_at != nil do
+      ListBroadcaster.unsubscribe()
+    end
+
+    {:response, %{state | lobby_list_subscribed_at: nil}}
   end
 
   def handle_command("lobby/kickban", "request", _msg_id, %{"data" => data}, state) do
@@ -1574,33 +1575,6 @@ defmodule Teiserver.Player.TachyonHandler do
           banUntil: DateTime.to_unix(ban_until, :microsecond)
         }
     end
-  end
-
-  # handle partial overview object
-  defp lobby_overview_to_tachyon(_lobby_id, nil), do: nil
-
-  defp lobby_overview_to_tachyon(lobby_id, overview) do
-    mapping_spec = %{
-      name: :name,
-      player_count: :playerCount,
-      max_player_count: :maxPlayerCount,
-      map_name: :mapName,
-      engine_version: :engineVersion,
-      game_version: :gameVersion,
-      boss_enabled?: :areBossesEnabled,
-      tags: :tags,
-      current_battle:
-        {:currentBattle,
-         %{
-           id: :id,
-           started_at: {:startedAt, &DateTime.to_unix(&1, :microsecond)}
-         }}
-    }
-
-    base =
-      get_tachyon_teams(overview) |> Map.put(:id, lobby_id) |> Map.put(:currentBattle, nil)
-
-    Map.merge(base, Collections.transform_map(overview, mapping_spec))
   end
 
   defp get_tachyon_teams(data) do
