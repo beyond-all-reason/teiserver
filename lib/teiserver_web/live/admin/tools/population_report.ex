@@ -117,7 +117,7 @@ defmodule TeiserverWeb.AdminLive.Tools.PopulationReport do
   defp get_metric("Hardware: CPU info"), do: "hardware:cpuinfo"
   defp get_metric("Hardware: display max"), do: "hardware:display_max"
   defp get_metric("Hardware: GPU info"), do: "hardware:gpuinfo"
-  defp get_metric("Hardware: OS info"), do: "osinfo"
+  defp get_metric("Hardware: OS info"), do: "hardware:osinfo"
 
   defp get_metric(_metric), do: nil
 
