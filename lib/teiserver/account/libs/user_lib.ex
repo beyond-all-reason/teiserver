@@ -35,8 +35,6 @@ defmodule Teiserver.Account.UserLib do
 
   @gdpr_forget_cooldown_days 30
 
-  @valid_email_regex ~r/.@./
-
   # Functions
   @spec icon :: String.t()
   def icon, do: "fa-solid fa-user"
@@ -524,13 +522,13 @@ defmodule Teiserver.Account.UserLib do
       Application.get_env(:teiserver, Teiserver)[:accept_all_emails] ->
         :ok
 
-      not String.contains?(email, "@") ->
+      # provided by :gen_smtp dependency
+      :smtp_util.parse_rfc822_addresses(email) |> elem(0) == :error ->
         {:error, "invalid email"}
 
-      not String.contains?(email, ".") ->
-        {:error, "invalid email"}
-
-      not String.match?(email, @valid_email_regex) ->
+      # foo@bar is technically a valid email but has been obsoleted by rfc 2822
+      # similar with @blah.com
+      !Regex.match?(~r/.+@.+\..+$/, email) ->
         {:error, "invalid email"}
 
       # TODO: create a unique index on lower(email) so that this check is fast
