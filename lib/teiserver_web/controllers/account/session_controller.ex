@@ -41,12 +41,18 @@ defmodule TeiserverWeb.Account.SessionController do
 
   def otp(conn, _params) do
     user_id = get_session(conn, :pending_mfa_user_id)
-    user = Account.get_user!(user_id)
 
-    conn
-    |> assign(:user, user)
-    |> put_layout(:public_tw)
-    |> render("totp.html")
+    if user_id do
+      user = Account.get_user!(user_id)
+
+      conn
+      |> assign(:user, user)
+      |> put_layout(:public_tw)
+      |> render("totp.html")
+    else
+      conn
+      |> redirect(to: ~p"/")
+    end
   end
 
   def verify_totp(conn, %{"user_id" => user_id, "otp" => otp}) do
