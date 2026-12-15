@@ -157,58 +157,64 @@ defmodule TeiserverWeb.Moderation.ReportController do
   def user(conn, %{"id" => id}) do
     user = Account.get_user(id)
 
-    reports_made =
-      Moderation.list_reports(
-        search: [
-          reporter_id: user.id
-        ],
-        preload: [
-          :reporter,
-          :target
-        ],
-        order_by: "Newest first",
-        limit: :infinity
-      )
+    if user do
+      reports_made =
+        Moderation.list_reports(
+          search: [
+            reporter_id: user.id
+          ],
+          preload: [
+            :reporter,
+            :target
+          ],
+          order_by: "Newest first",
+          limit: :infinity
+        )
 
-    reports_against =
-      Moderation.list_reports(
-        search: [
-          target_id: user.id
-        ],
-        preload: [
-          :reporter,
-          :target
-        ],
-        order_by: "Newest first",
-        limit: :infinity
-      )
+      reports_against =
+        Moderation.list_reports(
+          search: [
+            target_id: user.id
+          ],
+          preload: [
+            :reporter,
+            :target
+          ],
+          order_by: "Newest first",
+          limit: :infinity
+        )
 
-    actions =
-      Moderation.list_actions(
-        search: [
-          target_id: user.id
-        ],
-        order_by: "Most recently inserted first",
-        limit: :infinity
-      )
+      actions =
+        Moderation.list_actions(
+          search: [
+            target_id: user.id
+          ],
+          order_by: "Most recently inserted first",
+          limit: :infinity
+        )
 
-    user
-    |> UserLib.make_favourite()
-    |> insert_recently(conn)
+      user
+      |> UserLib.make_favourite()
+      |> insert_recently(conn)
 
-    stats = Account.get_user_stat_data(user.id)
+      stats = Account.get_user_stat_data(user.id)
 
-    conn
-    |> assign(:restrictions_lists, UserLib.list_restrictions())
-    |> assign(:coc_lookup, CodeOfConductData.flat_data())
-    |> assign(:user, user)
-    |> assign(:reports_made, reports_made)
-    |> assign(:reports_against, reports_against)
-    |> assign(:actions, actions)
-    |> assign(:stats, stats)
-    |> assign(:section_menu_active, "show")
-    |> add_breadcrumb(name: "Show: #{user.name}", url: conn.request_path)
-    |> render("user.html")
+      conn
+      |> assign(:restrictions_lists, UserLib.list_restrictions())
+      |> assign(:coc_lookup, CodeOfConductData.flat_data())
+      |> assign(:user, user)
+      |> assign(:reports_made, reports_made)
+      |> assign(:reports_against, reports_against)
+      |> assign(:actions, actions)
+      |> assign(:stats, stats)
+      |> assign(:section_menu_active, "show")
+      |> add_breadcrumb(name: "Show: #{user.name}", url: conn.request_path)
+      |> render("user.html")
+    else
+      conn
+      |> put_flash(:info, "No user.")
+      |> redirect(to: ~p"/moderation/report")
+    end
   end
 
   @spec new(Plug.Conn.t(), map()) :: Plug.Conn.t()
