@@ -77,7 +77,7 @@ defmodule TeiserverWeb.ModerationLive.User.FormDiscordComponent do
     result =
       Repo.transact(fn ->
         with true <- UserLib.can_access_user?(user, scope),
-             true <- allow?(scope, "Senior moderator"),
+             true <- allow?(scope, "Moderator"),
              %Changeset{valid?: true} = changeset <-
                User.discord_id_changeset(user, %{discord_id: new_discord_id}),
              {:ok, %User{} = updated_user} <- Repo.update(changeset),

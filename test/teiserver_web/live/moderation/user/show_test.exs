@@ -117,7 +117,8 @@ defmodule TeiserverWeb.Moderation.UserLive.ShowTest do
       assert Account.get_user_by_id!(user.id).roles == ["Bot", "Contributor", "Trusted"]
     end
 
-    test "change discord id", %{conn: conn} do
+    @tag :moderator
+    test "moderator can change discord id", %{conn: conn} do
       discord_id = 12_345_678
       user = AccountFixtures.user_fixture(%{discord_id: discord_id})
 
@@ -212,6 +213,12 @@ defmodule TeiserverWeb.Moderation.UserLive.ShowTest do
 
       assert html =~ ~s(<dd class="list-content-item"> #{user.name} </dd>)
     end
+  end
+
+  defp auth(%{moderator: true}) do
+    TeiserverTestLib.moderator_permissions()
+    |> GeneralTestLib.conn_setup()
+    |> TeiserverTestLib.conn_setup()
   end
 
   defp auth(_state) do

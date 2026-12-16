@@ -673,7 +673,7 @@ defmodule TeiserverWeb.ModerationLive.UserComponents do
       </.link>
 
       <.link
-        :if={allow?(@scope, "Senior moderator")}
+        :if={allow?(@scope, "Moderator")}
         navigate={~p"/moderation/users/#{@user.id}/edit/discord"}
         phx-click={JS.push_focus()}
       >
