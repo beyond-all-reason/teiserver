@@ -34,6 +34,9 @@ defmodule Teiserver.SpringTcpServer do
   end
 
   def init(ref, transport, _opts) do
+    # Avoid including queued raw protocol messages in process crash reports.
+    Process.flag(:sensitive, true)
+
     Process.flag(
       :max_heap_size,
       Config.get_site_config_cache("teiserver.Spring TCP Server max heap size")
@@ -60,7 +63,16 @@ defmodule Teiserver.SpringTcpServer do
 
   @impl GenServer
   def init(init_arg) do
+    Process.flag(:sensitive, true)
     {:ok, init_arg}
+  end
+
+  @impl GenServer
+  def format_status(status) do
+    # Raw TCP/SSL messages and partial messages in state can contain credentials.
+    Enum.reduce([:message, :state, :log, :reason], status, fn key, acc ->
+      if Map.has_key?(acc, key), do: Map.put(acc, key, :redacted), else: acc
+    end)
   end
 
   @impl GenServer
@@ -134,32 +146,11 @@ defmodule Teiserver.SpringTcpServer do
 
   # Main source of data ingress
   def handle_info({:tcp, _socket, data}, state) do
-    data = to_string(data)
-
-    case flood_protect?(data, state) do
-      {true, state} ->
-        engage_flood_protection(state)
-
-      {false, state} ->
-        new_state = SpringIn.data_in(data, state)
-        {:noreply, %{new_state | client_messages: state.client_messages + 1}}
-    end
+    handle_input(data, state)
   end
 
   def handle_info({:ssl, _socket, data}, state) do
-    data = to_string(data)
-
-    case flood_protect?(data, state) do
-      {true, state} ->
-        engage_flood_protection(state)
-
-      {false, state} ->
-        new_state = SpringIn.data_in(data, state)
-        {:noreply, %{new_state | client_messages: state.client_messages + 1}}
-    end
-
-    # new_state = SpringIn.data_in(to_string(data), state)
-    # {:noreply, new_state}
+    handle_input(data, state)
   end
 
   # Email, when an email is sent we get a message, we don't
@@ -1368,6 +1359,41 @@ defmodule Teiserver.SpringTcpServer do
     :inet.setopts(inet_port, Keyword.merge(reset_opts, transport_opts))
 
     socket
+  end
+
+  defp handle_input(data, state) do
+    do_handle_input(data, state)
+  rescue
+    error ->
+      reraise RuntimeError,
+              [message: "Spring input failed (#{inspect(error.__struct__)})"],
+              safe_stacktrace(__STACKTRACE__)
+  catch
+    kind, _reason ->
+      :erlang.raise(kind, :spring_input_failed, safe_stacktrace(__STACKTRACE__))
+  end
+
+  defp safe_stacktrace(stacktrace) do
+    Enum.map(stacktrace, fn
+      {module, function, args, location} when is_list(args) ->
+        {module, function, length(args), location}
+
+      frame ->
+        frame
+    end)
+  end
+
+  defp do_handle_input(data, state) do
+    data = to_string(data)
+
+    case flood_protect?(data, state) do
+      {true, state} ->
+        engage_flood_protection(state)
+
+      {false, state} ->
+        new_state = SpringIn.data_in(data, state)
+        {:noreply, %{new_state | client_messages: state.client_messages + 1}}
+    end
   end
 
   defp loop(state) do

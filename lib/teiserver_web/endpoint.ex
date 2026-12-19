@@ -24,9 +24,9 @@ defmodule TeiserverWeb.Endpoint do
     ]
   )
 
-  # log: :debug reduces verbosity to avoid logging sensitive connection params
+  # Socket connection parameters may contain credentials, even at debug level.
   socket("/socket", TeiserverWeb.UserSocket,
-    websocket: [log: :debug],
+    websocket: [log: false],
     longpoll: false
   )
 
@@ -58,7 +58,11 @@ defmodule TeiserverWeb.Endpoint do
 
   plug(Plug.RequestId)
   plug(TeiserverWeb.Plugs.RealIpPlug)
-  plug(Plug.Telemetry, event_prefix: [:phoenix, :endpoint])
+
+  plug(Plug.Telemetry,
+    event_prefix: [:phoenix, :endpoint],
+    log: {TeiserverWeb.Endpoint, :request_log_level, []}
+  )
 
   plug(Plug.Parsers,
     parsers: [:urlencoded, {:multipart, length: 500_000_000}, :json],
@@ -75,4 +79,11 @@ defmodule TeiserverWeb.Endpoint do
   plug(Plug.Session, @session_options)
 
   plug(TeiserverWeb.Router)
+
+  # These routes contain bearer credentials in the path, not just in params.
+  def request_log_level(%{path_info: [path | _rest]})
+      when path in ["one_time_login", "password_reset"],
+      do: false
+
+  def request_log_level(_conn), do: :info
 end

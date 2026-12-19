@@ -46,6 +46,7 @@ defmodule Teiserver.Logging do
     LoggerBackends.add({LoggerFileBackend, :info_log})
     Logger.add_handlers(:teiserver)
     Filter.silence_bogus_origins()
+    Filter.redact_http_errors()
   end
 
   defp server_minute_log_query(args) do

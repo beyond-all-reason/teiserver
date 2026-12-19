@@ -153,7 +153,7 @@ defmodule Teiserver.Account.Registration do
 
           {:error, changeset} ->
             Logger.error(
-              "Unable to create bot with params #{Kernel.inspect(params)}\n#{Kernel.inspect(changeset)} in register_bot(#{bot_name}, #{bot_host_id})"
+              "Unable to create bot in register_bot(#{bot_name}, #{bot_host_id}); invalid fields: #{inspect(Keyword.keys(changeset.errors))}"
             )
         end
     end

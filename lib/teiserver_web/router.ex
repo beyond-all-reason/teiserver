@@ -192,9 +192,9 @@ defmodule TeiserverWeb.Router do
 
     get("/forgot_password", SessionController, :forgot_password)
     post("/send_password_reset", SessionController, :send_password_reset)
-    get("/password_reset/:value", SessionController, :password_reset_form)
-    put("/password_reset/:value", SessionController, :update_password)
-    get("/one_time_login/:value", SessionController, :one_time_login)
+    get("/password_reset/:value", SessionController, :password_reset_form, log: false)
+    put("/password_reset/:value", SessionController, :update_password, log: false)
+    get("/one_time_login/:value", SessionController, :one_time_login, log: false)
 
     get("/register", RegistrationController, :new)
     post("/register", RegistrationController, :create)

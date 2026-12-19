@@ -88,7 +88,7 @@ defmodule Teiserver.SpringAuthTest do
     reply = _recv_raw(socket)
 
     assert reply ==
-             "SERVERMSG No incomming match for MYSTATUS with data '\"\"'. Userid #{user.id}\n"
+             "SERVERMSG No incoming command match. Userid #{user.id}\n"
   end
 
   test "IGNORELIST, IGNORE, UNIGNORE, SAYPRIVATE", %{socket: socket1, user: user} = context do
@@ -561,7 +561,7 @@ CLIENTS test_room #{user.name}\n"
     reply = _recv_raw(socket)
 
     assert reply ==
-             "SERVERMSG No incomming match for CREATEBOTACCOUNT with data '\"nomatchname\"'. Userid #{user.id}\n"
+             "SERVERMSG No incoming command match. Userid #{user.id}\n"
   end
 
   test "User age", context do
