@@ -225,6 +225,7 @@ config :teiserver, Oban,
        {"7 1 * * *", Teiserver.Moderation.DeleteExpiredAARTask},
        {"22 1 * * *", Teiserver.Telemetry.EventCleanupTask},
        {"7 1 * * *", Teiserver.OAuth.Tasks.Cleanup},
+       {"15 2 * * *", Teiserver.OAuth.Tasks.BackfillTokenHashes},
 
        # At 17 minutes past every hour
        {"17 * * * *", Teiserver.Battle.Tasks.CleanupTask},

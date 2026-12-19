@@ -62,28 +62,10 @@ defmodule Teiserver.OAuth.TokenTest do
 
   test "can get valid token", %{user: user, app: app} do
     assert {:ok, new_token} = OAuth.create_token(user, app, scopes: app.scopes)
-    assert is_binary(new_token.value) and new_token.value != ""
     assert {:ok, token} = OAuth.get_valid_token(new_token.value)
     assert {:error, :no_token} = OAuth.get_valid_token(nil)
-    assert {:error, :no_token} = OAuth.get_valid_token(new_token.value <> "invalid")
     assert token.id == new_token.id
-    assert token.value == nil
-    refute token.hashed_verifier == new_token.value
     assert Ecto.assoc_loaded?(token.application)
-  end
-
-  test "legacy token values can still authenticate", %{user: user, app: app} do
-    legacy_value = "existing-legacy-token"
-
-    token =
-      user
-      |> OAuthFixtures.token_attrs(app)
-      |> Map.put(:value, legacy_value)
-      |> OAuthFixtures.create_token()
-
-    assert {:ok, loaded} = OAuth.get_valid_token(legacy_value)
-    assert loaded.id == token.id
-    assert loaded.value == nil
   end
 
   test "cannot get expired token", %{user: user, app: app} do

@@ -12,7 +12,6 @@ defmodule Teiserver.OAuth do
   alias Teiserver.OAuth.CredentialQueries
   alias Teiserver.OAuth.Libs.ScopeLib
   alias Teiserver.OAuth.Token
-  alias Teiserver.OAuth.TokenHash
   alias Teiserver.OAuth.TokenQueries
   alias Teiserver.Repo
 
@@ -391,10 +390,16 @@ defmodule Teiserver.OAuth do
 
   def refresh_token(token, opts) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
-    token = Repo.preload(token, [:application, :bot, :owner])
 
     with {:ok, _tok} <- check_expiry(token, now),
          :ok <- check_client_secret(token.application, opts[:client_secret]) do
+      token =
+        if Enum.all?([:application, :bot, :owner], &Ecto.assoc_loaded?(Map.get(token, &1))) do
+          token
+        else
+          TokenQueries.get_token(token.value)
+        end
+
       scopes = Keyword.get(opts, :scopes, token.scopes)
 
       refresh_attr = %{
@@ -428,7 +433,7 @@ defmodule Teiserver.OAuth do
 
   @spec generate_token_value() :: String.t()
   def generate_token_value do
-    TokenHash.generate_token()
+    32 |> :crypto.strong_rand_bytes() |> Base.hex_encode32(padding: false)
   end
 
   @doc """

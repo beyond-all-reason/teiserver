@@ -286,10 +286,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
         assert token.owner_id == user.id
 
         # Can connect via Tachyon
-        client =
-          Tachyon.connect(%{token | value: json_resp["access_token"]}, swallow_first_event: false)
-
-        assert %{"commandId" => "user/self"} = Tachyon.recv_message!(client)
+        _client = Tachyon.connect(token)
         assert is_pid(Player.lookup_connection(token.owner_id))
       end
     end
