@@ -4,28 +4,29 @@ defmodule Teiserver.OAuth.Tasks.GenToken do
   the development of anything requiring OAuth tokens like tachyon protocol.
   """
 
-  alias Teiserver.OAuth.{ApplicationQueries, Token, TokenHash}
+  alias Teiserver.Account
+  alias Teiserver.OAuth
+  alias Teiserver.OAuth.ApplicationQueries
+  alias Teiserver.OAuth.Token
+  alias Teiserver.Repo
 
   @spec create_token(String.t(), String.t() | nil) :: {:ok, Token.t()} | {:error, term()}
   def create_token(username_or_email, app_uid \\ nil) do
     with {:ok, user} <- get_user(username_or_email),
          {:ok, app} <- get_app(app_uid) do
-      {selector, hashed_verifier, full_token} = TokenHash.generate_token()
-
       token_attr = %{
-        selector: selector,
-        hashed_verifier: hashed_verifier,
+        value: OAuth.generate_token_value(),
         owner_id: user.id,
         application_id: app.id,
         scopes: app.scopes,
-        expires_at: Timex.add(DateTime.utc_now(), Timex.Duration.from_days(1)),
+        expires_at: DateTime.shift(DateTime.utc_now(), day: 1),
         type: :access,
         refresh_token: nil
       }
 
-      with {:ok, token} <- %Token{} |> Token.changeset(token_attr) |> Teiserver.Repo.insert() do
-        {:ok, %{token | value: full_token}}
-      end
+      %Token{}
+      |> Token.changeset(token_attr)
+      |> Repo.insert()
     else
       {:error, msg} -> {:error, msg}
     end
@@ -34,9 +35,9 @@ defmodule Teiserver.OAuth.Tasks.GenToken do
   defp get_user(username_or_email) do
     user =
       if String.contains?(username_or_email, "@") do
-        Teiserver.Account.UserCacheLib.get_user_by_email(username_or_email)
+        Account.get_user_by_email(username_or_email)
       else
-        Teiserver.Account.UserCacheLib.get_user_by_name(username_or_email)
+        Account.get_user_by_name(username_or_email)
       end
 
     if is_nil(user) do

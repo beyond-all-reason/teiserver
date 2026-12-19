@@ -1,12 +1,15 @@
 defmodule TeiserverWeb.Battle.MatchLive.Ratings do
-  use TeiserverWeb, :live_view
-  alias Teiserver.{Account, Battle, Game}
+  alias Teiserver.Account
+  alias Teiserver.Battle.MatchLib
+  alias Teiserver.Game
   alias Teiserver.Game.MatchRatingLib
+  alias TeiserverWeb.Parsers.PaginationParams
+  use TeiserverWeb, :live_view
   import TeiserverWeb.PaginationComponents, only: [pagination: 1]
 
-  @impl true
+  @impl Phoenix.LiveView
   def mount(params, _ession, socket) do
-    game_types = Battle.MatchLib.list_rated_game_types()
+    game_types = MatchLib.list_rated_game_types()
     active_season = MatchRatingLib.active_season()
     seasons = Enum.to_list(1..active_season)
 
@@ -25,24 +28,22 @@ defmodule TeiserverWeb.Battle.MatchLive.Ratings do
     socket =
       socket
       |> assign(:site_menu_active, "match")
-      |> assign(:view_colour, Battle.MatchLib.colours())
+      |> assign(:view_colour, MatchLib.colours())
       |> assign(:game_types, game_types)
       |> assign(:user_ratings, user_ratings)
       |> assign(:seasons, seasons)
       |> assign(:rating_type, Map.get(params, "rating_type", "Large Team"))
       |> assign(:rating_type_list, MatchRatingLib.rating_type_list())
       |> assign(:rating_type_id_lookup, MatchRatingLib.rating_type_id_lookup())
-      |> add_breadcrumb(name: "Matches", url: "/battle")
-      |> add_breadcrumb(name: "Ratings", url: "/battle/ratings")
       |> default_filters()
       |> default_pagination()
 
     {:ok, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_params(params, _url, socket) do
-    parsed = TeiserverWeb.Parsers.PaginationParams.parse_params(params)
+    parsed = PaginationParams.parse_params(params)
 
     # Decode the rating_type if it comes from URL params (to handle %20 vs +)
     rating_type =
@@ -54,14 +55,14 @@ defmodule TeiserverWeb.Battle.MatchLive.Ratings do
     socket =
       socket
       |> assign(:rating_type, rating_type)
-      |> assign(:page, parsed.page - 1)
+      |> assign(:page, parsed.page)
       |> assign(:limit, parsed.limit)
       |> update_match_list()
 
     {:noreply, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_event("filter-update", event, %{assigns: %{filters: filters}} = socket) do
     [key] = event["_target"]
     value = event[key]
@@ -149,8 +150,8 @@ defmodule TeiserverWeb.Battle.MatchLive.Ratings do
 
     first_log =
       case Enum.reverse(logs) do
-        [l | _] -> l
-        _ -> nil
+        [l | _rest] -> l
+        _empty -> nil
       end
 
     stats = %{

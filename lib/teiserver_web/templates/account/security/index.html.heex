@@ -4,15 +4,27 @@
   <div class="col-md-12">
     <div class="card card-primary mb-4">
       <div class="card-body">
-        <a
-          href={~p"/teiserver/account/security/edit_password"}
-          class="btn float-end btn-danger m-2"
-        >
-          <i class="fa-fw fa-solid fa-lock"></i> Change password
-        </a>
-        <a href={~p"/teiserver/account/security/totp"} class="btn float-end btn-danger m-2">
-          <i class="fa-fw fa-solid fa-lock"></i> 2FA Settings
-        </a>
+        <div class="float-end m-2">
+          <a
+            :if={@has_active_mfa?}
+            href={~p"/teiserver/account/security/totp"}
+            class="btn btn-outline-danger"
+          >
+            <i class="fa-fw fa-solid fa-check"></i> MFA enabled
+          </a>
+
+          <a
+            :if={not @has_active_mfa?}
+            href={~p"/teiserver/account/security/totp"}
+            class="btn btn-danger"
+          >
+            <i class="fa-fw fa-solid fa-lock"></i> MFA Settings
+          </a>
+
+          <a href={~p"/teiserver/account/security/edit_password"} class="btn btn-danger">
+            <i class="fa-fw fa-solid fa-lock"></i> Change password
+          </a>
+        </div>
 
         <h4>User tokens</h4>
         <%= if Enum.empty?(@user_tokens) do %>
@@ -40,8 +52,8 @@
                 <br />
 
                 {link(raw("Delete token"),
-                  to: Routes.ts_account_security_path(@conn, :delete_token, token),
-                  method: :delete,
+                  to: ~p"/teiserver/account/security/delete_token/#{token}",
+                  method: "delete",
                   data: [confirm: "Are you sure?"],
                   class: "btn btn-danger2"
                 )}
@@ -52,6 +64,64 @@
           <a href={~p"/profile"} class="btn btn-secondary">
             <i class="fa-fw fa-solid fa-arrow-left"></i> Back
           </a>
+        <% end %>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="row">
+  <div class="col-md-12">
+    <div class="card card-primary mb-4">
+      <div class="card-body">
+        <h4><i class="fa-brands fa-fw fa-discord"></i> Discord</h4>
+
+        <%= if @discord_id do %>
+          <p>Your account is linked to Discord ID <code>{@discord_id}</code>.</p>
+
+          <.link
+            href={~p"/teiserver/account/security/discord/unlink"}
+            method="delete"
+            data-confirm="Are you sure you want to unlink your Discord account?"
+          >
+            <input type="hidden" name="_csrf_token" value={get_csrf_token()} /> Unlink Discord
+          </.link>
+        <% else %>
+          <p>
+            To link your Teiserver and Discord accounts:
+          </p>
+          <ol>
+            <li>Click "Generate code" below</li>
+            <li>
+              Use the <code>/link</code>
+              in BAR Discord server and provide the generated code within 15 minutes
+            </li>
+          </ol>
+
+          <%= if @discord_link_code do %>
+            <p>
+              Your current code (expires {date_to_str(@discord_link_code.expires,
+                format: :hms_or_ymd
+              )}):
+            </p>
+            <input
+              type="text"
+              readonly
+              value={@discord_link_code.value}
+              class="form-control mb-2"
+              style="max-width: 30em;"
+              onclick="this.select();"
+            />
+          <% else %>
+            <.link
+              href={~p"/teiserver/account/security/discord/generate_code"}
+              method="post"
+            >
+              <button type="submit" class="btn btn-primary">
+                Generate code
+              </button>
+            </.link>
+          <% end %>
         <% end %>
       </div>
     </div>
@@ -114,8 +184,8 @@
 
                 <div class="mt-auto">
                   {link(raw("<i class=\"fa-fw fa-solid fa-times\"></i> Revoke Access"),
-                    to: Routes.ts_account_security_path(@conn, :revoke_oauth_application, app),
-                    method: :delete,
+                    to: ~p"/teiserver/account/security/revoke_oauth/#{app}",
+                    method: "delete",
                     data: [
                       confirm:
                         "Are you sure you want to revoke access to #{app.name}? This will invalidate all tokens for this application."

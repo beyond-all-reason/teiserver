@@ -1,21 +1,23 @@
 defmodule Teiserver.Account.WeekOnWeekReport do
-  alias Teiserver.{Logging}
-  alias Teiserver.Helper.{TimexHelper, NumberHelper}
+  @moduledoc false
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Helper.NumberHelper
+  alias Teiserver.Logging
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-solid fa-calendar"
+  def icon, do: "fa-solid fa-calendar"
 
   @spec permissions() :: String.t()
-  def permissions(), do: "Admin"
+  def permissions, do: "Moderator"
 
   @spec run(Plug.Conn.t(), map()) :: map()
   def run(_conn, params) do
     params = apply_defaults(params)
 
     start_date =
-      Timex.now()
-      |> Timex.beginning_of_week()
-      |> Timex.shift(weeks: -5)
+      DateTime.utc_now()
+      |> Date.beginning_of_week()
+      |> Date.add(-35)
 
     logs =
       Logging.list_server_day_logs(
@@ -28,8 +30,8 @@ defmodule Teiserver.Account.WeekOnWeekReport do
     data_map =
       logs
       |> Map.new(fn log ->
-        {_, week} = Timex.iso_week(log.date)
-        weekday = Timex.weekday(log.date)
+        {_year, week} = DateHelper.iso_week(log.date)
+        weekday = Date.day_of_week(log.date)
 
         key = {week, weekday}
         value = get_metric(log.data, params["metric"])
@@ -64,7 +66,7 @@ defmodule Teiserver.Account.WeekOnWeekReport do
     week_data =
       Logging.list_server_week_logs(
         search: [
-          start_date: start_date |> Timex.shift(weeks: -2)
+          start_date: Date.add(start_date, -14)
         ]
       )
       |> Map.new(fn log ->
@@ -91,9 +93,9 @@ defmodule Teiserver.Account.WeekOnWeekReport do
 
     formatter =
       case params["metric"] do
-        "Total time" -> &TimexHelper.represent_minutes/1
-        "Play time" -> &TimexHelper.represent_minutes/1
-        _ -> fn x -> x end
+        "Total time" -> &DateHelper.represent_minutes/1
+        "Play time" -> &DateHelper.represent_minutes/1
+        _other -> fn x -> x end
       end
 
     data_map =

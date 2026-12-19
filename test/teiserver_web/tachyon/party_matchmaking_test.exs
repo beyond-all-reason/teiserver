@@ -3,15 +3,17 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
   Special tests for party and matchmaking interactions.
   Assumes the basics of parties and matchmaking are working already
   """
-  use Teiserver.DataCase
-  alias Teiserver.Support.Tachyon
-  alias Teiserver.AssetFixtures
-  alias Teiserver.Matchmaking.{QueueSupervisor, QueueServer}
 
-  @moduletag :wip
+  alias ExUnit.Callbacks
+  alias Teiserver.Asset
+  alias Teiserver.AssetFixtures
+  alias Teiserver.Matchmaking.QueueSupervisor
+  alias Teiserver.Support.Tachyon
+  alias Teiserver.Support.Tachyon.Matchmaking, as: SupportMM
+  use Teiserver.DataCase
 
   test "all members join matchmaking" do
-    {_party_id, [m1, m2], _} = setup_party(2, 0)
+    {_party_id, [m1, m2], _invited} = setup_party(2, 0)
     [q1, q2] = [setup_queue(2), setup_queue(3)]
 
     assert %{"status" => "success"} =
@@ -26,9 +28,36 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
     assert MapSet.new(data["queues"]) == MapSet.new([q1.id, q2.id])
   end
 
+  # TODO: make this test pass
+  @tag :skip
+  test "failure to join doesn't invite other players" do
+    queue_id = "queue_without_map"
+
+    %{version: version} =
+      %{
+        id: queue_id,
+        name: queue_id,
+        team_size: 2,
+        team_count: 2,
+        settings: %{tick_interval_ms: :manual, max_distance: 15},
+        maps: []
+      }
+      |> SupportMM.queue_attrs()
+      |> SupportMM.start_queue()
+
+    Callbacks.on_exit(fn -> QueueSupervisor.terminate_queue(queue_id) end)
+
+    {_party_id1, [m1, m2], _invited1} = setup_party(2, 0)
+
+    assert %{"status" => "failed", "reason" => "internal_error"} =
+             Tachyon.join_queues!(m1.client, [%{id: queue_id, version: version}])
+
+    assert {:error, :timeout} = Tachyon.recv_message(m2.client, timeout: 30)
+  end
+
   test "parties are matched together" do
-    {_party_id, [m1, m2], _} = setup_party(2, 0)
-    {_party_id, [m3, m4], _} = setup_party(2, 0)
+    {_party_id1, [m1, m2], _invited1} = setup_party(2, 0)
+    {_party_id2, [m3, m4], _invited2} = setup_party(2, 0)
     [q1] = [setup_queue(2)]
 
     assert %{"status" => "success"} =
@@ -49,7 +78,7 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
   end
 
   test "cannot join queues too small" do
-    {_party_id, [m1, m2], _} = setup_party(2, 0)
+    {_party_id, [m1, m2], _invited} = setup_party(2, 0)
     [q1] = [setup_queue(1)]
 
     assert %{"status" => "failed", "reason" => "invalid_request"} =
@@ -59,7 +88,7 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
   end
 
   test "one member leaving matchmaking makes all member leave mm" do
-    {_party_id, [m1, m2], _} = setup_party(2, 0)
+    {_party_id, [m1, m2], _invited} = setup_party(2, 0)
     [q1, q2] = [setup_queue(2), setup_queue(3)]
 
     assert %{"status" => "success"} =
@@ -75,7 +104,7 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
   end
 
   test "one member leaving the party makes all member leave mm" do
-    {_party_id, [m1, m2], _} = setup_party(2, 0)
+    {_party_id, [m1, m2], _invited} = setup_party(2, 0)
     [q1, q2] = [setup_queue(2), setup_queue(3)]
 
     assert %{"status" => "success"} =
@@ -114,7 +143,7 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
   end
 
   test "cannot invite when in matchmaking" do
-    {_party_id, [m1, _m2], _} = setup_party(2, 0)
+    {_party_id, [m1, _m2], _invited} = setup_party(2, 0)
     [q1] = [setup_queue(2)]
 
     invited = setup_client()
@@ -124,6 +153,24 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
 
     assert %{"status" => "failed", "reason" => "invalid_request"} =
              Tachyon.invite_to_party!(m1.client, invited.user.id)
+  end
+
+  test "can invite again after a member left matchmaking" do
+    {_party_id, [m1, m2], _invited} = setup_party(2, 0)
+    [q1] = [setup_queue(2)]
+
+    invited = setup_client()
+
+    assert %{"status" => "success"} =
+             Tachyon.join_queues!(m1.client, [%{id: q1.id, version: q1.version}])
+
+    assert %{"commandId" => "matchmaking/queuesJoined"} = Tachyon.recv_message!(m2.client)
+
+    assert %{"status" => "success"} = Tachyon.leave_queues!(m1.client)
+    assert %{"commandId" => "matchmaking/cancelled"} = Tachyon.recv_message!(m2.client)
+    assert %{"commandId" => "matchmaking/cancelled"} = Tachyon.recv_message!(m1.client)
+
+    assert %{"status" => "success"} = Tachyon.invite_to_party!(m1.client, invited.user.id)
   end
 
   test "leave matchmaking when creating a party" do
@@ -139,7 +186,7 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
   end
 
   test "leave matchmaking when entering a party" do
-    {party_id, [founder], _} = setup_party(1, 0)
+    {party_id, [founder], _invited} = setup_party(1, 0)
     [q1] = [setup_queue(2)]
     to_invite = setup_client()
 
@@ -159,7 +206,7 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
   end
 
   test "queue crash reset party matchmaking state" do
-    {_party_id, [m1, m2], _} = setup_party(2, 0)
+    {_party_id, [m1, m2], _invited} = setup_party(2, 0)
     [q1, q2] = [setup_queue(2), setup_queue(3)]
 
     assert %{"status" => "success"} =
@@ -185,14 +232,14 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
     members =
       if n_members > 1 do
         rest =
-          Enum.map(1..(n_members - 1), fn _ -> setup_client() end)
+          Enum.map(1..(n_members - 1), fn _i -> setup_client() end)
 
         [founder | rest]
       else
         [founder]
       end
 
-    assert %{"status" => "success", "data" => %{"partyId" => party_id}} =
+    assert %{"status" => "success", "data" => %{"party" => %{"id" => party_id}}} =
              Tachyon.create_party!(founder.client)
 
     for member <- tl(members) do
@@ -203,13 +250,15 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
       :ok = Tachyon.send_request(m.client, "party/acceptInvite", %{partyId: party_id})
     end
 
-    Task.await_many(Enum.map(members, fn m -> Task.async(fn -> Tachyon.drain(m.client) end) end))
+    members
+    |> Enum.map(fn m -> Task.async(fn -> Tachyon.drain(m.client) end) end)
+    |> Task.await_many()
 
     invited =
       if n_invited == 0 do
         []
       else
-        Enum.map(1..n_invited, fn _ ->
+        Enum.map(1..n_invited, fn _i ->
           ctx = setup_client()
 
           assert %{"status" => "success"} =
@@ -219,9 +268,9 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
         end)
       end
 
-    Task.await_many(
-      Enum.map(members ++ invited, fn m -> Task.async(fn -> Tachyon.drain(m.client) end) end)
-    )
+    (members ++ invited)
+    |> Enum.map(fn m -> Task.async(fn -> Tachyon.drain(m.client) end) end)
+    |> Task.await_many()
 
     {party_id, members, invited}
   end
@@ -238,25 +287,22 @@ defmodule TeiserverWeb.Tachyon.PartyMatchmakingTest do
 
     AssetFixtures.create_map(map_attrs)
 
-    map_attrs = %{
+    queue_attrs = %{
       id: queue_id,
       name: queue_id,
       team_size: team_size,
       team_count: 2,
       settings: %{tick_interval_ms: :manual, max_distance: 15},
-      engines: [%{version: "2025.04.01"}],
-      games: [%{spring_game: "BAR-27948-17aa95a"}],
-      maps: Teiserver.Asset.get_maps_for_queue(queue_id)
+      maps: Asset.get_maps_for_queue(queue_id)
     }
 
-    state = QueueServer.init_state(map_attrs)
-    {:ok, pid} = QueueSupervisor.start_queue!(state)
-    version = state.queue.version
+    %{version: version, pid: pid} = SupportMM.queue_attrs(queue_attrs) |> SupportMM.start_queue()
+    Callbacks.on_exit(fn -> QueueSupervisor.terminate_queue(queue_id) end)
 
     %{id: queue_id, pid: pid, version: version}
   end
 
-  defp setup_client() do
+  defp setup_client do
     {:ok, args} = Tachyon.setup_client()
     Map.new(args)
   end

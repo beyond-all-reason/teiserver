@@ -1,9 +1,11 @@
 defmodule Teiserver.Account.LoginThrottleServerTest do
   @moduledoc false
 
-  use Teiserver.DataCase, async: false
   alias Teiserver.Account
+  alias Teiserver.Account.Auth
   alias Teiserver.Account.LoginThrottleServer
+  alias Teiserver.Config
+  use Teiserver.DataCase, async: false
 
   import Teiserver.TeiserverTestLib,
     only: [
@@ -30,7 +32,7 @@ defmodule Teiserver.Account.LoginThrottleServerTest do
   test "bots ignore limits" do
     bot = new_user()
     bot_id = bot.id
-    Account.update_cache_user(bot.id, %{roles: ["Bot"]})
+    Auth.add_roles(bot.id, ["Bot"])
     set_capacity(0)
     assert LoginThrottleServer.attempt_login(self(), bot_id) == true
   end
@@ -72,30 +74,49 @@ defmodule Teiserver.Account.LoginThrottleServerTest do
     refute_receive {:login_accepted, _}, 5
   end
 
-  test "ignore players that have disconnected" do
+  test "skips a client that disconnects while the login queue is paused" do
     {user1, t1} = {new_user(), oneshot_pid()}
-    user2 = new_user()
-
-    set_capacity(0)
-    assert LoginThrottleServer.attempt_login(t1.pid, user1.id) == false
-    assert LoginThrottleServer.attempt_login(self(), user2.id) == false
-    assert LoginThrottleServer.get_queue_length() == 2
+    %{id: id} = new_user()
 
     set_capacity(1)
-    send(t1.pid, nil)
-    Task.await(t1)
-    # now, t1 is dead
-
-    # members aren't cleaned up when DOWN is received
-    assert LoginThrottleServer.get_queue_length() == 2
-
-    # attempt to aleviate a potential race, where the DOWN message from the
-    # task reach the throttling server too late
-    :timer.sleep(5)
+    LoginThrottleServer.reset_rate_limiter(0)
+    refute LoginThrottleServer.attempt_login(t1.pid, user1.id)
     LoginThrottleServer.tick()
+    refute LoginThrottleServer.attempt_login(self(), id)
 
-    assert_receive {:login_accepted, id}, 5
-    assert user2.id == id
+    Task.shutdown(t1, :brutal_kill)
+
+    LoginThrottleServer.reset_rate_limiter(1, true)
+    LoginThrottleServer.tick()
+    assert_receive {:login_accepted, ^id}
+  end
+
+  test "a zero login rate pauses the queue until a positive rate is set" do
+    key = "system.Login rate"
+    previous_rate = Config.get_site_config_cache(key)
+
+    on_exit(fn ->
+      Teiserver.cache_delete(:config_site_cache, key)
+      LoginThrottleServer.reset_rate_limiter(previous_rate)
+    end)
+
+    assert :ok = Config.update_site_config(key, "0")
+    Teiserver.cache_delete(:config_site_cache, key)
+    assert {:ok, _pid} = LoginThrottleServer.restart()
+    assert :ok = LoginThrottleServer.set_tick_period(:infinity)
+    set_capacity(1)
+    %{id: id} = new_user()
+    refute LoginThrottleServer.attempt_login(self(), id)
+
+    LoginThrottleServer.tick()
+    refute_receive {:login_accepted, ^id}
+
+    assert {:error, _changeset} = Config.update_site_config(key, "")
+    assert {:error, _changeset} = Config.update_site_config(key, "0.5")
+    assert Config.get_site_config_val(key) == 0
+    assert :ok = Config.update_site_config(key, "1")
+    LoginThrottleServer.set_tick_period(10)
+    assert_receive {:login_accepted, ^id}
   end
 
   test "respect rate limiter" do
@@ -120,22 +141,28 @@ defmodule Teiserver.Account.LoginThrottleServerTest do
   test "respect rate limiter even when there is capacity" do
     LoginThrottleServer.reset_rate_limiter(1, false)
     {user1, t1} = {new_user(), oneshot_pid()}
-    user2 = new_user()
+    {user2, t2} = {new_user(), oneshot_pid()}
+
+    bot = new_user()
+    Auth.add_roles(bot.id, ["Bot"])
 
     set_capacity(100)
     assert LoginThrottleServer.attempt_login(t1.pid, user1.id) == true
-    assert LoginThrottleServer.attempt_login(self(), user2.id) == false
+    assert LoginThrottleServer.attempt_login(t2.pid, user2.id) == false
     assert LoginThrottleServer.get_queue_length() == 1
+
+    # bots do ignore rate limits
+    assert LoginThrottleServer.attempt_login(self(), bot.id) == true
   end
 
   defp set_capacity(n) do
     # this is a hack because there seems to be some flakyness with `count_client`
     # from other tests
-    current_count = Teiserver.Account.count_non_bot_clients()
+    current_count = Account.count_non_bot_clients()
     LoginThrottleServer.set_login_limit(current_count + n)
   end
 
-  defp oneshot_pid() do
+  defp oneshot_pid do
     parent = self()
 
     Task.async(fn ->

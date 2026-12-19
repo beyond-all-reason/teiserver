@@ -3,7 +3,7 @@ name: Lint and style checks
 on:
   push:
     branches:
-      - master
+      - main
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
@@ -24,18 +24,15 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
 
-    - name: Read Elixir and Erlang versions from mise.toml
-      id: versions
-      run: |
-        echo "elixir=$(sed -n 's|elixir = \"\(.*\)\"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
-        echo "erlang=$(sed -n 's|erlang = \"\(.*\)\"|\1|p' mise.toml)" >> "$GITHUB_OUTPUT"
-
     - name: Setup Elixir and Erlang
       uses: erlef/setup-beam@v1
       id: setup-beam
       with:
-        otp-version: ${{ steps.versions.outputs.erlang }}
-        elixir-version: ${{ steps.versions.outputs.elixir }}
+        version-type: "strict"
+        version-file: "mise.toml"
+
+    - name: Pin hex to previous version
+      run: mix local.hex 2.4.2 --force
 
     - name: Cache dependencies
       id: cache-deps
@@ -68,14 +65,19 @@ jobs:
     - name: Check for retired dependencies # https://hexdocs.pm/hex/Mix.Tasks.Hex.Audit.html
       run: mix hex.audit
 
+    # decimal is a transitive dependency to 3 other packages and it's going to be a pain to update
+    # so for the moment, just ignore the error
+    # gun is a transitive dependency used by nostrum and will also be a problem to update but is
+    # only used by Nostrum for discord
+    # in the same vein cowlib is also a transitive dependency and used only within that context
     - name: Check for vulnerable dependencies # https://github.com/mirego/mix_audit
-      run: mix deps.audit
+      run: mix deps.audit --ignore-package-names decimal,gun,cowlib
 
     - name: Ensure Elixir code is formatted # https://hexdocs.pm/mix/Mix.Tasks.Format.html
       run: mix format --check-formatted
 
     - name: Compile the project
-      run: mix compile
+      run: mix compile --warnings-as-errors
 
     - name: Lint Elixir code to enforce code consistency # Credo's strict analysis: https://hexdocs.pm/credo/basic_usage.html#strict-analysis
       run: mix credo --strict

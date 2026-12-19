@@ -1,13 +1,16 @@
 defmodule Teiserver.Logging.Tasks.PersistServerMonthTask do
   @moduledoc false
-  use Oban.Worker, queue: :teiserver
+
+  alias Teiserver.Helper.DateHelper
   alias Teiserver.Logging
   alias Teiserver.Logging.ServerDayLogLib
+  alias Teiserver.Logging.Tasks.PersistServerMonthTask
+  use Oban.Worker, queue: :teiserver
   import Ecto.Query, warn: false
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
-  def perform(_) do
+  def perform(_job) do
     log =
       case Logging.get_last_server_month_log() do
         nil ->
@@ -20,7 +23,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerMonthTask do
 
     if log != nil do
       %{}
-      |> Teiserver.Logging.Tasks.PersistServerMonthTask.new()
+      |> PersistServerMonthTask.new()
       |> Oban.insert()
     end
 
@@ -29,7 +32,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerMonthTask do
 
   # For when there are no existing logs
   # we need to ensure the earliest log is from last month, not this month
-  defp perform_first_time() do
+  defp perform_first_time do
     first_logs =
       Logging.list_server_day_logs(
         order: "Oldest first",
@@ -38,22 +41,22 @@ defmodule Teiserver.Logging.Tasks.PersistServerMonthTask do
 
     case first_logs do
       [log] ->
-        today = Timex.today()
+        today = Date.utc_today()
 
         if log.date.year < today.year or log.date.month < today.month do
           logs =
             Logging.list_server_day_logs(
               search: [
-                start_date: Timex.beginning_of_month(log.date),
-                end_date: Timex.end_of_month(log.date)
+                start_date: DateHelper.beginning_of_month(log.date),
+                end_date: Date.end_of_month(log.date)
               ]
             )
 
           user_activity_logs =
             Logging.list_user_activity_day_logs(
               search: [
-                start_date: Timex.beginning_of_month(log.date),
-                end_date: Timex.end_of_month(log.date)
+                start_date: DateHelper.beginning_of_month(log.date),
+                end_date: Date.end_of_month(log.date)
               ]
             )
 
@@ -62,40 +65,40 @@ defmodule Teiserver.Logging.Tasks.PersistServerMonthTask do
             |> Enum.zip(user_activity_logs)
             |> ServerDayLogLib.aggregate_day_logs()
 
-          {:ok, _} =
+          {:ok, _log} =
             Logging.create_server_month_log(%{
               year: log.date.year,
               month: log.date.month,
-              date: Timex.Date.new!(log.date.year, log.date.month, 1),
+              date: Date.new!(log.date.year, log.date.month, 1),
               data: data
             })
         end
 
-      _ ->
+      _empty ->
         nil
     end
   end
 
   # For when we have an existing log
   defp perform_standard(year, month) do
-    today = Timex.today()
+    today = Date.utc_today()
 
     if year < today.year or month < today.month do
-      now = Timex.Date.new!(year, month, 1)
+      now = Date.new!(year, month, 1)
 
       logs =
         Logging.list_server_day_logs(
           search: [
-            start_date: Timex.beginning_of_month(now),
-            end_date: Timex.end_of_month(now)
+            start_date: DateHelper.beginning_of_month(now),
+            end_date: Date.end_of_month(now)
           ]
         )
 
       user_activity_logs =
         Logging.list_user_activity_day_logs(
           search: [
-            start_date: Timex.beginning_of_month(now),
-            end_date: Timex.end_of_month(now)
+            start_date: DateHelper.beginning_of_month(now),
+            end_date: Date.end_of_month(now)
           ]
         )
 
@@ -104,7 +107,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerMonthTask do
         |> Enum.zip(user_activity_logs)
         |> ServerDayLogLib.aggregate_day_logs()
 
-      {:ok, _} =
+      {:ok, _log} =
         Logging.create_server_month_log(%{
           year: year,
           month: month,
@@ -117,19 +120,19 @@ defmodule Teiserver.Logging.Tasks.PersistServerMonthTask do
   end
 
   @spec month_so_far() :: map()
-  def month_so_far() do
-    now = Timex.now()
+  def month_so_far do
+    now = DateTime.utc_now()
 
     user_activity_logs =
       Logging.list_user_activity_day_logs(
         search: [
-          start_date: Timex.beginning_of_month(now)
+          start_date: DateHelper.beginning_of_month(now)
         ]
       )
 
     Logging.list_server_day_logs(
       search: [
-        start_date: Timex.beginning_of_month(now)
+        start_date: DateHelper.beginning_of_month(now)
       ]
     )
     |> Enum.zip(user_activity_logs)

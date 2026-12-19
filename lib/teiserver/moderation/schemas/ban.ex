@@ -2,6 +2,8 @@ defmodule Teiserver.Moderation.Ban do
   @moduledoc false
   use TeiserverWeb, :schema
 
+  @type id :: pos_integer()
+
   typed_schema "moderation_bans" do
     belongs_to :source, Teiserver.Account.User
     belongs_to :added_by, Teiserver.Account.User
@@ -25,7 +27,7 @@ defmodule Teiserver.Moderation.Ban do
   end
 
   @spec authorize(atom(), Plug.Conn.t(), map()) :: bool()
-  def authorize(:index, conn, _), do: allow?(conn, "Overwatch")
-  def authorize(:show, conn, _), do: allow?(conn, "Reviewer")
-  def authorize(_, conn, _), do: allow?(conn, "Moderator")
+  def authorize(:index, conn, _params), do: allow?(conn, "Overwatch")
+  def authorize(:show, conn, _params), do: allow?(conn, "Reviewer")
+  def authorize(_action, conn, _params), do: allow?(conn, "Moderator")
 end

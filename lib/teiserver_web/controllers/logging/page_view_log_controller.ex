@@ -1,8 +1,9 @@
 defmodule TeiserverWeb.Logging.PageViewLogController do
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Logging
+
   use TeiserverWeb, :controller
 
-  alias Teiserver.Logging
-  alias Teiserver.Helper.TimexHelper
   import Teiserver.Helper.StringHelper, only: [get_hash_id: 1]
 
   plug :add_breadcrumb, name: "Logging", url: "/logging"
@@ -14,9 +15,10 @@ defmodule TeiserverWeb.Logging.PageViewLogController do
   )
 
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Logging.PageViewLog,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def index(conn, params) do
@@ -47,8 +49,8 @@ defmodule TeiserverWeb.Logging.PageViewLogController do
       Logging.list_page_view_logs(
         search: [
           user_id: params["user_id"],
-          start_date: TimexHelper.parse_time_input(params["start_date"]),
-          end_date: TimexHelper.parse_time_input(params["end_date"]),
+          start_date: DateHelper.parse_time_input(params["start_date"]),
+          end_date: DateHelper.parse_time_input(params["end_date"]),
           path: params["path"],
           section: params["section"]
         ],
@@ -82,7 +84,7 @@ defmodule TeiserverWeb.Logging.PageViewLogController do
 
     conn
     |> put_flash(:info, "Page view log deleted successfully.")
-    |> redirect(to: Routes.logging_page_view_log_path(conn, :index))
+    |> redirect(to: ~p"/logging/page_views")
   end
 
   @spec form_params(map()) :: map()

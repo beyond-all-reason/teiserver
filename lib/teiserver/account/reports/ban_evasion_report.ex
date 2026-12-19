@@ -1,16 +1,15 @@
 defmodule Teiserver.Account.BanEvasionReport do
-  @moduledoc """
+  @moduledoc false
 
-  """
-  alias Teiserver.{Account}
+  alias Teiserver.Account
+
   import Teiserver.Helper.NumberHelper, only: [int_parse: 1]
-  require Logger
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-solid fa-user-ninja"
+  def icon, do: "fa-solid fa-user-ninja"
 
   @spec permissions() :: String.t()
-  def permissions(), do: "Moderator"
+  def permissions, do: "Moderator"
 
   @spec run(Plug.Conn.t(), map()) :: map()
   def run(_conn, params) do
@@ -69,9 +68,9 @@ defmodule Teiserver.Account.BanEvasionReport do
       Account.list_users(
         search: [
           id_in: relevant_evader_ids,
-          mod_action: "not muted or banned",
-          # last_played_after: Timex.now() |> Timex.shift(days: -max_play_age),
-          inserted_after: Timex.now() |> Timex.shift(days: -max_account_age),
+          mod_action: "Not muted or banned",
+          # last_played_after: DateTime.shift(DateTime.utc_now(), day: -max_play_age),
+          inserted_after: DateTime.shift(DateTime.utc_now(), day: -max_account_age),
           smurf_of: "Non-smurf"
         ],
         order_by: ["Last played", "Last logged in"],
@@ -90,10 +89,7 @@ defmodule Teiserver.Account.BanEvasionReport do
       |> Enum.filter(fn u ->
         stats = user_stats[u.id]
 
-        cond do
-          (stats["smurf_count"] || 0) > 0 -> false
-          true -> true
-        end
+        (stats["smurf_count"] || 0) <= 0
       end)
 
     %{
@@ -103,7 +99,7 @@ defmodule Teiserver.Account.BanEvasionReport do
     }
   end
 
-  defp get_valid_key_types() do
+  defp get_valid_key_types do
     Account.list_smurf_key_types(
       search: [
         name_in: ["chobby_mac_hash"]

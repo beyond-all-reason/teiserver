@@ -10,15 +10,10 @@
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(
-          TeiserverWeb.Logging.MatchLogView,
-          "section_menu.html",
-          Map.merge(assigns, %{
-            quick_search: "",
-            show_search: false,
-            active: "month_metrics"
-          })
-        )}
+        <TeiserverWeb.Components.Logging.MatchLogComponents.section_menu
+          active="month_metrics"
+          colour={bsname}
+        />
 
         <br /><br />
 
@@ -72,13 +67,7 @@
 
                 <td>
                   {link("Show",
-                    to:
-                      Routes.logging_match_log_path(
-                        @conn,
-                        :month_metrics_show,
-                        log.year,
-                        log.month
-                      ),
+                    to: ~p"/logging/match/month_metrics/show/#{log.year}/#{log.month}",
                     class: "btn btn-secondary btn-sm"
                   )}
                 </td>

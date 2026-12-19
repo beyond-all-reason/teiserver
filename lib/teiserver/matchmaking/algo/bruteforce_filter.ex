@@ -7,10 +7,12 @@ defmodule Teiserver.Matchmaking.Algo.BruteforceFilter do
   each member of the team.
   """
 
-  alias Teiserver.Matchmaking.{Algos, Member}
+  alias Teiserver.Matchmaking.Algo.Env
+  alias Teiserver.Matchmaking.Algos
+  alias Teiserver.Matchmaking.Member
   @behaviour Algos
 
-  @impl true
+  @impl Teiserver.Matchmaking.Algos
   def init(team_size, team_count) do
     %{
       team_size: team_size,
@@ -18,15 +20,17 @@ defmodule Teiserver.Matchmaking.Algo.BruteforceFilter do
     }
   end
 
-  @impl true
-  def get_matches(members, st) do
-    case Algos.match_members(members, st.team_size, st.team_count, &filter_within_bounds/1) do
+  @impl Teiserver.Matchmaking.Algos
+  def get_matches(members, st, %Env{} = env) do
+    case Algos.match_members(members, st.team_size, st.team_count, fn members ->
+           filter_within_bounds(members, env)
+         end) do
       [] -> :no_match
       matches -> {:match, matches}
     end
   end
 
-  defp filter_within_bounds(match) do
+  defp filter_within_bounds(match, %Env{} = env) do
     team_skills =
       Enum.map(match, fn team ->
         Enum.map(team, fn m ->
@@ -37,9 +41,11 @@ defmodule Teiserver.Matchmaking.Algo.BruteforceFilter do
 
     predictions = Openskill.predict_win(team_skills)
 
-    Enum.all?(Enum.zip(match, predictions), fn {team, win_pred} ->
+    match
+    |> Enum.zip(predictions)
+    |> Enum.all?(fn {team, win_pred} ->
       Enum.all?(team, fn member ->
-        {lo, hi} = acceptable_win_proba(member)
+        {lo, hi} = acceptable_win_proba(member, env)
         win_pred >= lo && win_pred <= hi
       end)
     end)
@@ -48,9 +54,22 @@ defmodule Teiserver.Matchmaking.Algo.BruteforceFilter do
   # returns a tuple {lo, hi} for acceptable win probability for this member
   # we could also stretch it if the member's skill is at one extreme of
   # the distribution
-  defp acceptable_win_proba(%Member{} = _member) do
-    # credo:disable-for-next-line Credo.Check.Design.TagTODO
-    # TODO: actually do something based on the member
-    {0.3, 0.7}
+  defp acceptable_win_proba(%Member{} = member, %Env{} = env) do
+    wait_seconds = DateTime.diff(env.now, member.joined_at)
+
+    # some numbers of OS diff and win proba to give an idea:
+    # 0 => 0.5
+    # 5 => 0.79
+    # 10 => 0.95
+    # 20 => 0.999
+    # `thresholds` is a list of {time in seconds, win proba}. It gives the
+    # acceptable win proba after having waited that number of seconds
+    thresholds =
+      [{0, 0.6}, {15, 0.8}, {30, 0.95}, {60, 0.999}]
+      |> Enum.reverse()
+
+    {_time, proba} = Enum.find(thresholds, fn {time, _p} -> wait_seconds >= time end)
+
+    {1 - proba, proba}
   end
 end

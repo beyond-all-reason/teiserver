@@ -24,7 +24,6 @@ priv/plts
 
 # Ignore package tarball (built via "mix hex.build").
 teiserver-*.tar
-central-*.tar
 
 *.sublime-project
 *.sublime-workspace
@@ -52,6 +51,10 @@ runtime/
 /priv/static/**/*.gz
 /priv/static/cache_manifest.json
 
+# Devcontainer
+/.devcontainer/.setup_complete
+/containers/database/
+
 # Other
 /assets/static/images/landing/*
 /assets/static/images/logo/*
@@ -63,11 +66,5 @@ runtime/
 /hot_reload
 /source_deploy
 /source_deploy.tar.gz
-central.tar.gz
 /bin
 .vscode/launch.json
-
-# I'm storing server output here, don't want to push it to git
-example_output
-test_auth
-lib/teiserver/account/account_import.ex

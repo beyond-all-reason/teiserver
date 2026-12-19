@@ -1,17 +1,21 @@
 defmodule Teiserver.Telemetry.SimpleMatchEventTest do
   @moduledoc false
-  use Teiserver.DataCase
-  alias Teiserver.{Battle, Telemetry}
+
+  alias Ecto.Adapters.SQL
+  alias ExULID.ULID
+  alias Teiserver.Battle
   alias Teiserver.TeiserverTestLib
+  alias Teiserver.Telemetry
+  use Teiserver.DataCase
 
   test "simple match events" do
     r = :rand.uniform(999_999_999)
 
-    user = TeiserverTestLib.new_user("simple_match_event_user")
+    user = TeiserverTestLib.new_user("simple_match_event")
 
     {:ok, match} =
       Battle.create_match(%{
-        uuid: ExULID.ULID.generate(),
+        uuid: ULID.generate(),
         map: "red desert",
         data: %{},
         tags: %{},
@@ -23,17 +27,17 @@ defmodule Teiserver.Telemetry.SimpleMatchEventTest do
         founder_name: user.name,
         server_uuid: "#{r}",
         bots: %{},
-        started: Timex.now() |> Timex.shift(minutes: -30),
-        finished: Timex.now() |> Timex.shift(seconds: -30)
+        started: DateTime.shift(DateTime.utc_now(), minute: -30),
+        finished: DateTime.shift(DateTime.utc_now(), second: -30)
       })
 
     # Start by removing all match events
     query = "DELETE FROM telemetry_simple_match_events;"
-    Ecto.Adapters.SQL.query(Repo, query, [])
+    SQL.query(Repo, query, [])
     assert Telemetry.list_simple_match_events() |> Enum.count() == 0
 
     # Log the event
-    {result, _} =
+    {result, _event} =
       Telemetry.log_simple_match_event(user.id, match.id, "match.simple_user_event-#{r}", 100)
 
     assert result == :ok

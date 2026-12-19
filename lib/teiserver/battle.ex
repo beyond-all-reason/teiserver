@@ -3,20 +3,30 @@ defmodule Teiserver.Battle do
   The Battle context.
   """
 
-  import Ecto.Query, warn: false
-  alias Teiserver.Helper.QueryHelpers
-  alias Teiserver.Repo
-  alias Teiserver.{Account, Telemetry, Coordinator}
-  alias Teiserver.Lobby
-  alias Teiserver.Battle.{MatchMembership, MatchMembershipLib}
+  alias ExULID.ULID
   alias Phoenix.PubSub
-
+  alias Teiserver.Account
+  alias Teiserver.Account.User
+  alias Teiserver.Autohost.Types, as: AT
   alias Teiserver.Battle.Match
   alias Teiserver.Battle.MatchLib
+  alias Teiserver.Battle.MatchMembership
+  alias Teiserver.Battle.MatchMembershipLib
+  alias Teiserver.Battle.MatchMonitorServer
+  alias Teiserver.Coordinator
   alias Teiserver.Data.Types, as: T
-
+  alias Teiserver.Game.MatchRatingLib
+  alias Teiserver.Helper.QueryHelpers
+  alias Teiserver.Lobby
+  alias Teiserver.Lobby.ChatLib
+  alias Teiserver.Lobby.LobbyLib
   alias Teiserver.Protocols.Spring
+  alias Teiserver.Repo
+  alias Teiserver.Telemetry
+
   require Logger
+
+  import Ecto.Query, warn: false
 
   @spec match_query(keyword()) :: Ecto.Query.t()
   def match_query(args) do
@@ -122,8 +132,6 @@ defmodule Teiserver.Battle do
     |> Repo.one()
   end
 
-  def get_match(nil), do: nil
-
   def get_match(args) do
     match_query(nil, args)
     |> Repo.one()
@@ -226,7 +234,7 @@ defmodule Teiserver.Battle do
       {:error, %Ecto.Changeset{}}
 
   """
-  @spec create_match_from_founder_id(T.userid()) ::
+  @spec create_match_from_founder_id(User.id()) ::
           {:ok, Match.t()} | {:error, Ecto.Changeset.t()}
   def create_match_from_founder_id(founder_id) do
     %Match{}
@@ -303,29 +311,6 @@ defmodule Teiserver.Battle do
     Match.changeset(match, %{})
   end
 
-  # Not to be confused with protocol related adding, this
-  # tells the battle lobby to proceed as if the user was just accepted into
-  # the battle. It should never be called directly from a protocol
-  # related command, only via things like matchmaking our tourneys
-  # It is currently not actually used so might be ripe for removal
-  # @spec add_player_to_battle(T.userid(), T.lobby_id()) :: :ok | {:error, String.t()}
-  # def add_player_to_battle(userid, lobby_id) do
-  #   case Teiserver.Client.get_client_by_id(userid) do
-  #     nil ->
-  #       {:error, "no client"}
-  #     _ ->
-  #       case lobby_exists?(lobby_id) do
-  #         false ->
-  #           {:error, "no battle"}
-  #         true ->
-  #           Teiserver.Lobby.accept_join_request(userid, lobby_id)
-  #       end
-  #   end
-  # end
-
-  alias Teiserver.Battle.{MatchMonitorServer, MatchLib}
-  alias Teiserver.Lobby.{ChatLib, LobbyLib}
-
   @spec start_match(nil | T.lobby_id()) :: :ok
   def start_match(nil), do: :ok
 
@@ -394,7 +379,6 @@ defmodule Teiserver.Battle do
         end
 
       {:error, :unavailable} ->
-        Logger.warning("Cannot start match for lobby #{lobby_id}: lobby unavailable")
         :ok
     end
 
@@ -402,9 +386,9 @@ defmodule Teiserver.Battle do
     :ok
   end
 
-  @spec create_match_from_start_script(Teiserver.Autohost.start_script(), boolean()) ::
+  @spec create_match_from_start_script(AT.StartScript.t(), boolean()) ::
           {:ok, Match.t()} | {:error, Ecto.Changeset.t()}
-  def create_match_from_start_script(start_script, is_matchmaking) do
+  def create_match_from_start_script(%AT.StartScript{} = start_script, is_matchmaking) do
     ally_teams = start_script.ally_teams
 
     team_count = ally_teams |> Enum.count()
@@ -461,19 +445,19 @@ defmodule Teiserver.Battle do
     update_tachyon_match(match, %{started: time})
   end
 
-  # Called once per player to report who won
-  def end_tachyon_match(match_id, time, _user_id, winning_ally_teams \\ []) do
+  def end_tachyon_match(match_id, time, winning_ally_teams \\ []) do
     match = get_match!(match_id)
 
     already_finished? = match.finished != nil
-    winning_ally_team = List.first(winning_ally_teams)
 
-    # credo:disable-for-next-line Credo.Check.Design.TagTODO
-    # TODO Currently trusting the first received event, should be reworked to accept what the majority agrees on
-    if winning_ally_team != nil && match.winning_team != nil &&
-         winning_ally_team != match.winning_team do
-      Logger.warning("Match #{match_id} winning team conflict!")
+    # TODO We don't currently support properly rating multiple winning ally teams
+    if length(winning_ally_teams) > 1 do
+      Logger.warning(
+        "Match #{match_id} has multiple winning ally team IDs but we are only consdiering the first, TODO reminder"
+      )
     end
+
+    winning_ally_team = List.first(winning_ally_teams)
 
     cond do
       not already_finished? and winning_ally_team != nil ->
@@ -490,6 +474,8 @@ defmodule Teiserver.Battle do
           })
         end)
 
+        MatchRatingLib.rate_match(match_id)
+
       not already_finished? ->
         update_tachyon_match(match, %{finished: time, processed: true})
 
@@ -497,18 +483,6 @@ defmodule Teiserver.Battle do
         {:ok, match}
     end
   end
-
-  def end_tachyon_match(match_id, time) do
-    match = get_match!(match_id)
-
-    if match.finished == nil do
-      update_tachyon_match(match, %{finished: time, processed: true})
-    else
-      {:ok, match}
-    end
-  end
-
-  defdelegate rate_tachyon_match(match_id), to: Teiserver.Game.MatchRatingLib, as: :rate_match
 
   @spec stop_match(nil | T.lobby_id()) :: :ok
   def stop_match(nil), do: :ok
@@ -526,7 +500,7 @@ defmodule Teiserver.Battle do
         [match] ->
           do_stop_match(match, lobby_id)
 
-        _ ->
+        _other ->
           :ok
       end
     end
@@ -555,7 +529,7 @@ defmodule Teiserver.Battle do
   end
 
   defp find_open_match_by_founder_id(founder_id) do
-    started_after = Timex.now() |> Timex.shift(hours: -2)
+    started_after = DateTime.shift(DateTime.utc_now(), hour: -2)
 
     matches =
       list_matches(
@@ -571,7 +545,7 @@ defmodule Teiserver.Battle do
       [m] ->
         m
 
-      _ ->
+      _other ->
         nil
     end
   end
@@ -579,7 +553,7 @@ defmodule Teiserver.Battle do
   @spec generate_lobby_uuid :: String.t()
   @spec generate_lobby_uuid([T.lobby_id()]) :: String.t()
   def generate_lobby_uuid(skip_ids \\ []) do
-    uuid = ExULID.ULID.generate()
+    uuid = ULID.generate()
 
     # Check if this uuid is present in the current set of lobbies
     existing_uuid =
@@ -600,7 +574,7 @@ defmodule Teiserver.Battle do
           [] ->
             uuid
 
-          _ ->
+          _existing ->
             generate_lobby_uuid()
         end
     end
@@ -620,7 +594,6 @@ defmodule Teiserver.Battle do
             # because the bot itself is in a new lobby since the last one finished
             script_tags = data["battleContext"]["scriptTags"]
 
-            # credo:disable-for-next-line Credo.Check.Design.TagTODO
             # TODO the server/match/id is legacy and should be removed
             # After updating Teiserver, there may be some ongoing matches with the legacy tags
             id = script_tags["game/server_match_id"] || script_tags["server/match/id"]
@@ -640,7 +613,7 @@ defmodule Teiserver.Battle do
                 update_match(match, %{data: new_data})
             end
 
-          _ ->
+          _error ->
             Logger.error("Error with json decode of save_match_stats")
             {:error, "JSON decode"}
         end
@@ -648,13 +621,11 @@ defmodule Teiserver.Battle do
   end
 
   @spec start_match_monitor() :: :ok | {:failure, String.t()}
-  def start_match_monitor() do
-    cond do
-      MatchMonitorServer.get_match_monitor_userid() != nil ->
-        {:failure, "Already started"}
-
-      true ->
-        MatchMonitorServer.do_start()
+  def start_match_monitor do
+    if is_nil(MatchMonitorServer.get_match_monitor_userid()) do
+      MatchMonitorServer.do_start()
+    else
+      {:failure, "Already started"}
     end
   end
 
@@ -778,7 +749,7 @@ defmodule Teiserver.Battle do
   @spec get_combined_lobby_state(T.lobby_id()) :: map() | nil
   defdelegate get_combined_lobby_state(id), to: LobbyLib
 
-  @spec get_lobby_founder_id(T.lobby_id()) :: T.userid() | nil
+  @spec get_lobby_founder_id(T.lobby_id()) :: User.id() | nil
   defdelegate get_lobby_founder_id(id), to: LobbyLib
 
   @spec get_lobby_match_uuid(T.lobby_id()) :: String.t() | nil
@@ -787,7 +758,7 @@ defmodule Teiserver.Battle do
   @spec get_lobby_match_id(T.lobby_id()) :: T.match_id() | nil
   defdelegate get_lobby_match_id(lobby_id), to: LobbyLib
 
-  @spec get_match_id_from_userid(T.userid()) :: T.match_id() | nil
+  @spec get_match_id_from_userid(User.id()) :: T.match_id() | nil
   defdelegate get_match_id_from_userid(userid), to: LobbyLib
 
   @spec get_lobby_server_uuid(T.lobby_id()) :: String.t() | nil
@@ -799,7 +770,7 @@ defmodule Teiserver.Battle do
   @spec get_lobby_by_server_uuid(String.t()) :: T.lobby() | nil
   defdelegate get_lobby_by_server_uuid(uuid), to: LobbyLib
 
-  @spec get_lobby_member_list(T.lobby_id()) :: [T.userid()] | nil
+  @spec get_lobby_member_list(T.lobby_id()) :: [User.id()] | nil
   defdelegate get_lobby_member_list(id), to: LobbyLib
 
   @spec list_lobby_players(T.lobby_id()) :: [T.client()] | nil
@@ -821,26 +792,26 @@ defmodule Teiserver.Battle do
   @spec update_lobby(T.lobby(), nil | atom, any) :: T.lobby()
   defdelegate update_lobby(lobby, data, reason), to: LobbyLib
 
-  @spec rename_lobby(T.lobby_id(), String.t(), T.userid() | nil) :: :ok | nil
+  @spec rename_lobby(T.lobby_id(), String.t(), User.id() | nil) :: :ok | nil
   defdelegate rename_lobby(lobby_id, new_base_name, renamer_id), to: LobbyLib
 
   # Requests
-  @spec can_join?(T.userid(), T.lobby_id(), String.t() | nil) ::
+  @spec can_join?(User.id(), T.lobby_id(), String.t() | nil) ::
           {:failure, String.t()} | true
   defdelegate can_join?(userid, lobby_id, password \\ nil), to: Lobby
 
-  @spec server_allows_join?(T.userid(), T.lobby_id(), String.t() | nil) ::
+  @spec server_allows_join?(User.id(), T.lobby_id(), String.t() | nil) ::
           {:failure, String.t()} | true
   defdelegate server_allows_join?(userid, lobby_id, password \\ nil), to: Lobby
 
   # Chat
-  @spec say(T.userid(), String.t(), T.lobby_id()) :: :ok | {:error, any}
+  @spec say(User.id(), String.t(), T.lobby_id()) :: :ok | {:error, any}
   defdelegate say(userid, msg, lobby_id), to: ChatLib
 
-  @spec sayex(T.userid(), String.t(), T.lobby_id()) :: :ok | {:error, any}
+  @spec sayex(User.id(), String.t(), T.lobby_id()) :: :ok | {:error, any}
   defdelegate sayex(userid, msg, lobby_id), to: ChatLib
 
-  @spec sayprivateex(T.userid(), T.userid(), String.t(), T.lobby_id()) :: :ok | {:error, any}
+  @spec sayprivateex(User.id(), User.id(), String.t(), T.lobby_id()) :: :ok | {:error, any}
   defdelegate sayprivateex(from_id, to_id, msg, lobby_id), to: ChatLib
 
   # Bots
@@ -880,13 +851,13 @@ defmodule Teiserver.Battle do
   defdelegate remove_modoptions(lobby_id, keys), to: LobbyLib
 
   # Actions
-  @spec add_user_to_lobby(T.userid(), T.lobby_id(), String.t()) :: :ok
+  @spec add_user_to_lobby(User.id(), T.lobby_id(), String.t()) :: :ok
   defdelegate add_user_to_lobby(userid, lobby_id, script_password), to: LobbyLib
 
-  @spec remove_user_from_lobby(T.userid(), T.lobby_id()) :: :ok
+  @spec remove_user_from_lobby(User.id(), T.lobby_id()) :: :ok
   defdelegate remove_user_from_lobby(userid, lobby_id), to: LobbyLib
 
-  @spec force_add_user_to_lobby(T.userid(), T.lobby_id()) :: :ok | nil
+  @spec force_add_user_to_lobby(User.id(), T.lobby_id()) :: :ok | nil
   defdelegate force_add_user_to_lobby(userid, lobby_id), to: Lobby
 
   # Balance

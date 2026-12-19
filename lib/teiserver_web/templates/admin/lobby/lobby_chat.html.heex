@@ -1,5 +1,3 @@
-{render(TeiserverWeb.Admin.GeneralView, "sub_menu.html", Map.merge(assigns, %{active: "chat"}))}
-
 <style type="text/css">
   .message {
     word-wrap: break-word;
@@ -13,10 +11,7 @@
       <div class="card-body">
         <div class="float-end">
           <%= if @lobby do %>
-            <a
-              href={Routes.ts_battle_lobby_chat_path(@conn, :chat, @lobby.id)}
-              class="btn btn-outline-secondary"
-            >
+            <a href={~p"/battle/lobbies/chat/#{@lobby.id}"} class="btn btn-outline-secondary">
               Live chat
             </a>
           <% end %>
@@ -24,7 +19,7 @@
           <%= if @match do %>
             <%= if @prev_match do %>
               <a
-                href={Routes.ts_admin_lobby_path(@conn, :lobby_chat, @prev_match.id)}
+                href={~p"/teiserver/admin/lobbies/#{@prev_match.id}/lobby_chat"}
                 class="btn btn-outline-secondary"
               >
                 <i class="fa-fw fa-solid fa-arrow-left"></i> &nbsp;
@@ -34,7 +29,7 @@
 
             <%= if @next_match do %>
               <a
-                href={Routes.ts_admin_lobby_path(@conn, :lobby_chat, @next_match.id)}
+                href={~p"/teiserver/admin/lobbies/#{@next_match.id}/lobby_chat"}
                 class="btn btn-outline-secondary"
               >
                 <i class="fa-fw fa-solid fa-arrow-right"></i> &nbsp;
@@ -44,7 +39,7 @@
 
             <%= if @match.server_uuid do %>
               <a
-                href={Routes.ts_admin_match_path(@conn, :server_index, @match.server_uuid)}
+                href={~p"/teiserver/admin/matches/by_server/#{@match.server_uuid}"}
                 class="btn btn-outline-secondary"
               >
                 <i class="fa-fw fa-solid fa-server"></i> Server grouping
@@ -55,7 +50,8 @@
               href={~p"/battle/#{@match.id}"}
               class={"btn btn-outline-#{Teiserver.Battle.MatchLib.colours()}"}
             >
-              {central_component("icon", icon: Teiserver.Battle.MatchLib.icon())} Match details
+              <Fontawesome.icon icon={Teiserver.Battle.MatchLib.icon()} style="regular" />
+              Match details
             </a>
           <% end %>
 
@@ -120,7 +116,7 @@
 
         <%= if @page > 0 do %>
           <a
-            href={Routes.ts_admin_lobby_path(@conn, :lobby_chat, @match.id, @page - 1)}
+            href={~p"/teiserver/admin/lobbies/#{@match.id}/lobby_chat/#{@page - 1}"}
             class="btn btn-secondary"
           >
             <i class="fa-fw fa-solid fa-arrow-left"></i> &nbsp;
@@ -130,7 +126,7 @@
 
         <%= if not @last_page do %>
           <a
-            href={Routes.ts_admin_lobby_path(@conn, :lobby_chat, @match.id, @page + 1)}
+            href={~p"/teiserver/admin/lobbies/#{@match.id}/lobby_chat/#{@page + 1}"}
             class="btn btn-secondary float-end"
           >
             <i class="fa-fw fa-solid fa-arrow-right"></i> &nbsp;

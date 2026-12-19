@@ -3,6 +3,8 @@ defmodule Teiserver.Helper.QueryHelpers do
   alias Teiserver.Repo
   import Ecto.Query, warn: false
 
+  @type t :: Query.t()
+
   defmacro lower(field) do
     quote do
       fragment("LOWER(?)", unquote(field))
@@ -30,6 +32,23 @@ defmodule Teiserver.Helper.QueryHelpers do
   defmacro array_agg(field) do
     quote do
       fragment("array_agg(?)", unquote(field))
+    end
+  end
+
+  # True if any element of the `array` column matches the ILIKE `pattern`.
+  #
+  # Postgres has no ILIKE operator for arrays, and `= ANY(...)` only does an
+  # exact, case-sensitive match. To keep the same partial, case-insensitive
+  # matching as `ilike/2` on a plain column, we expand the array into rows with
+  # `unnest` and check whether any of them matches. `SELECT 1` is just a
+  # placeholder: EXISTS only cares whether a row is returned, not its value.
+  defmacro array_any_ilike(array, pattern) do
+    quote do
+      fragment(
+        "EXISTS (SELECT 1 FROM unnest(?) AS e WHERE e ILIKE ?)",
+        unquote(array),
+        unquote(pattern)
+      )
     end
   end
 
@@ -107,5 +126,14 @@ defmodule Teiserver.Helper.QueryHelpers do
   def query_select(query, fields) do
     from stat_grids in query,
       select: ^fields
+  end
+
+  @spec paginate(t(), non_neg_integer(), pos_integer()) :: t()
+  def paginate(query, page, page_size) do
+    offset = page * page_size
+
+    query
+    |> offset_query(offset)
+    |> limit_query(page_size)
   end
 end

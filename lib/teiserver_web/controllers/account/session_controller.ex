@@ -1,47 +1,38 @@
 defmodule TeiserverWeb.Account.SessionController do
-  use TeiserverWeb, :controller
+  alias Plug.Conn
   alias Teiserver.Account
+  alias Teiserver.Account.Guardian.Plug, as: GuardianPlug
+  alias Teiserver.Account.Scope
+  alias Teiserver.Account.User
+  alias Teiserver.Account.UserLib
   alias Teiserver.Config
+  alias Teiserver.EmailHelper
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Logging.AuditLog
+  alias Teiserver.Logging.Helpers, as: LoggingHelpers
   alias Teiserver.Logging.LoggingPlug
-  alias Account.{Guardian, User, UserLib}
+
+  use TeiserverWeb, :controller
+
   require Logger
 
-  @spec new(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def new(conn, _) do
-    changeset = Account.change_user(%User{})
-    maybe_user = Guardian.Plug.current_resource(conn)
-
-    if maybe_user do
-      if conn.assigns[:current_user] do
-        redirect(conn, to: "/")
-      else
-        conn
-        |> Guardian.Plug.sign_in(maybe_user)
-        |> Guardian.Plug.remember_me(maybe_user)
-        |> redirect(to: "/")
-      end
-    else
-      conn
-      |> Guardian.Plug.sign_out(clear_remember_me: true)
-      |> assign(:changeset, changeset)
-      |> assign(:action, Routes.account_session_path(conn, :login))
-      |> assign(:can_register?, Account.can_register_with_web?())
-      |> render("new.html")
-    end
-  end
-
-  @spec login(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def login(conn, %{"user" => %{"email" => email, "password" => password}}) do
+  @spec create(Conn.t(), map()) :: Conn.t()
+  def create(conn, %{"user" => %{"email" => email, "password" => password}}) do
     email = String.trim(email)
 
     case UserLib.authenticate_user(conn, email, password) do
       {:ok, user} ->
         login_reply({:ok, user}, conn)
 
-      {:requires_2fa, user} ->
+      {:requires_mfa, user} ->
         conn
-        |> put_session(:pending_2fa_user_id, user.id)
+        |> put_session(:pending_mfa_user_id, user.id)
         |> redirect(to: ~p"/otp")
+
+      {:gdpr_forget_is_set, user} ->
+        conn
+        |> put_session(:gdpr_forget_user_id, user.id)
+        |> redirect(to: ~p"/gdpr_forget")
 
       {:error, reason} ->
         login_reply({:error, reason}, conn)
@@ -49,12 +40,19 @@ defmodule TeiserverWeb.Account.SessionController do
   end
 
   def otp(conn, _params) do
-    user_id = get_session(conn, :pending_2fa_user_id)
-    user = Account.get_user!(user_id)
+    user_id = get_session(conn, :pending_mfa_user_id)
 
-    conn
-    |> assign(:user, user)
-    |> render("totp.html")
+    if user_id do
+      user = Account.get_user!(user_id)
+
+      conn
+      |> assign(:user, user)
+      |> put_layout(:public_tw)
+      |> render("totp.html")
+    else
+      conn
+      |> redirect(to: ~p"/")
+    end
   end
 
   def verify_totp(conn, %{"user_id" => user_id, "otp" => otp}) do
@@ -62,7 +60,7 @@ defmodule TeiserverWeb.Account.SessionController do
 
     case Account.validate_totp(user, otp) do
       :ok ->
-        delete_session(conn, :pending_2fa_user_id)
+        delete_session(conn, :pending_mfa_user_id)
         login_reply({:ok, user}, conn)
 
       {:error, reason} ->
@@ -77,22 +75,59 @@ defmodule TeiserverWeb.Account.SessionController do
             :locked ->
               login_reply(
                 {:error,
-                 "The 2FA one time password has been entered wrong too many times. Please reset your password to remove 2FA from your account."},
+                 "The MFA one time password has been entered wrong too many times. Please reset your password to remove MFA from your account."},
                 conn
               )
 
-            _ ->
+            _other ->
               "There was a problem verifying the code."
           end
 
         conn
+        |> put_layout(:public_tw)
         |> put_flash(:warning, flash_message)
         |> assign(:user, user)
         |> render("totp.html")
     end
   end
 
-  @spec one_time_login(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  def refresh_totp(conn, %{"user_id" => user_id, "otp" => otp, "redirect" => redirect}) do
+    user = UserLib.get_user(user_id)
+
+    case Account.validate_totp(user, otp) do
+      :ok ->
+        conn
+        |> redirect(to: redirect)
+
+      {:error, reason} ->
+        flash_message =
+          case reason do
+            :used ->
+              "Code has already been used."
+
+            :invalid ->
+              "Invalid code."
+
+            :locked ->
+              login_reply(
+                {:error,
+                 "The MFA one time password has been entered wrong too many times. Please reset your password to remove MFA from your account."},
+                conn
+              )
+
+            _other ->
+              "There was a problem verifying the code."
+          end
+
+        conn
+        |> put_layout(:public_tw)
+        |> put_flash(:warning, flash_message)
+        |> assign(:user, user)
+        |> render("totp.html")
+    end
+  end
+
+  @spec one_time_login(Conn.t(), map()) :: Conn.t()
   def one_time_login(conn, %{"value" => value}) do
     ip =
       conn
@@ -122,10 +157,8 @@ defmodule TeiserverWeb.Account.SessionController do
                ]
              ) do
           diff =
-            Timex.format_duration(
-              Timex.diff(expired_code.expires, Timex.now(), :duration),
-              :humanized
-            )
+            abs(DateTime.diff(expired_code.expires, DateTime.utc_now()))
+            |> DateHelper.duration_to_str()
 
           Logger.debug(
             "SessionController.one_time_login User tried to use expired code (expired for #{diff})"
@@ -159,53 +192,45 @@ defmodule TeiserverWeb.Account.SessionController do
     end
   end
 
-  @spec logout(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def logout(conn, _) do
+  @spec logout(Conn.t(), map()) :: Conn.t()
+  def logout(conn, _params) do
     conn
-    |> Guardian.Plug.sign_out(clear_remember_me: true)
+    |> GuardianPlug.sign_out(clear_remember_me: true)
     |> redirect(to: "/login")
   end
 
   defp login_reply({:ok, user}, conn, redirect_route) do
     conn
     |> put_flash(:info, "Welcome back!")
-    |> Guardian.Plug.sign_in(user)
-    |> Guardian.Plug.remember_me(user)
+    |> GuardianPlug.sign_in(user)
+    |> GuardianPlug.remember_me(user)
     |> redirect(to: redirect_route || "/")
   end
 
   defp login_reply({:ok, user}, conn) do
-    cookies = Plug.Conn.fetch_cookies(conn, signed: ~w(_redirect_to)).cookies
+    cookies = Conn.fetch_cookies(conn, signed: ~w(_redirect_to)).cookies
 
     conn
     |> put_flash(:info, "Welcome back!")
-    |> Guardian.Plug.sign_in(user)
-    |> Guardian.Plug.remember_me(user)
-    |> Plug.Conn.delete_resp_cookie("_redirect_to", sign: true)
+    |> GuardianPlug.sign_in(user)
+    |> GuardianPlug.remember_me(user)
+    |> Conn.delete_resp_cookie("_redirect_to", sign: true)
     |> redirect(to: Map.get(cookies, "_redirect_to", "/"))
   end
 
   defp login_reply({:error, reason}, conn) do
     conn
-    |> Guardian.Plug.sign_out(clear_remember_me: true)
-    |> put_flash(:danger, to_string(reason))
-    |> assign(:result, to_string(reason))
-    |> render("result.html")
+    |> GuardianPlug.sign_out(clear_remember_me: true)
+    |> put_flash(:error, to_string(reason))
+    |> redirect(to: ~p"/login")
   end
 
-  @spec forgot_password(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  @spec forgot_password(Conn.t(), map()) :: Conn.t()
   def forgot_password(conn, _params) do
-    key = UUID.uuid1()
-    value = UUID.uuid1()
-    Teiserver.cache_put(:codes, key, value)
-
-    conn
-    |> assign(:key, key)
-    |> assign(:value, value)
-    |> render("forgot_password.html")
+    conn |> render("forgot_password.html")
   end
 
-  @spec send_password_reset(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  @spec send_password_reset(Conn.t(), map()) :: Conn.t()
   def send_password_reset(conn, %{"email" => email} = params) do
     # We use the || %{} to allow for the user not existing
     # If we let user be nil it messes up the existing_resets
@@ -216,9 +241,6 @@ defmodule TeiserverWeb.Account.SessionController do
       else
         Account.get_user_by_email(email) || %{id: -1}
       end
-
-    key = params["key"]
-    expected_value = Teiserver.cache_get(:codes, key)
 
     existing_resets =
       Account.list_codes(
@@ -237,44 +259,15 @@ defmodule TeiserverWeb.Account.SessionController do
       not Enum.empty?(existing_resets) ->
         conn
         |> put_flash(:success, "Existing password reset already sent out")
-        |> assign(:result, "Existing password reset already sent out")
-        |> render("result.html")
-
-      expected_value == nil ->
-        key = UUID.uuid1()
-        value = UUID.uuid1()
-        Teiserver.cache_put(:codes, key, value)
-
-        conn
-        |> assign(:key, key)
-        |> assign(:value, value)
-        |> put_flash(:info, "Form timeout")
-        |> render("forgot_password.html")
-
-      params[key] != expected_value ->
-        key = UUID.uuid1()
-        value = UUID.uuid1()
-        Teiserver.cache_put(:codes, key, value)
-
-        conn
-        |> assign(:key, key)
-        |> assign(:value, value)
-        |> put_flash(:info, "The form has timed out")
-        |> render("forgot_password.html")
+        |> redirect(to: ~p"/login")
 
       user.id == -1 ->
-        key = UUID.uuid1()
-        value = UUID.uuid1()
-        Teiserver.cache_put(:codes, key, value)
-
         conn
-        |> assign(:key, key)
-        |> assign(:value, value)
         |> put_flash(:info, "No user by that email")
         |> render("forgot_password.html")
 
       true ->
-        case Teiserver.EmailHelper.send_password_reset(user) do
+        case EmailHelper.send_password_reset(user) do
           :ok ->
             conn
             |> put_flash(:success, "Password reset email sent out")
@@ -292,38 +285,40 @@ defmodule TeiserverWeb.Account.SessionController do
     end
   end
 
-  @spec password_reset_form(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  @spec password_reset_form(Conn.t(), map()) :: Conn.t()
   def password_reset_form(conn, %{"value" => value}) do
     code = Account.get_code(value, preload: [:user])
 
     cond do
       code == nil ->
         conn
-        |> put_flash(:danger, "Unable to find link")
-        |> assign(:result, "Unable to find link")
-        |> render("result.html")
+        |> put_flash(:error, "Unable to find link")
+        |> redirect(to: ~p"/login")
 
       code.purpose != "reset_password" ->
         conn
-        |> put_flash(:danger, "Link cannot be found")
-        |> assign(:result, "Link cannot be found")
-        |> render("result.html")
+        |> put_flash(:error, "Link cannot be found")
+        |> redirect(to: ~p"/login")
 
-      Timex.compare(Timex.now(), code.expires) == 1 ->
+      DateTime.compare(DateTime.utc_now(), code.expires) == :gt ->
         conn
-        |> put_flash(:danger, "Link has expired")
-        |> assign(:result, "Link has expired")
-        |> render("result.html")
+        |> put_flash(:error, "Link has expired")
+        |> redirect(to: ~p"/login")
 
       true ->
+        changeset = Account.change_user(code.user)
+
         conn
+        |> add_breadcrumb(name: "Password", url: conn.request_path)
+        |> assign(:changeset, changeset)
+        |> assign(:user, code.user)
         |> assign(:value, value)
         |> render("password_reset_form.html")
     end
   end
 
-  @spec password_reset_post(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def password_reset_post(conn, %{"value" => value, "pass1" => pass1, "pass2" => pass2}) do
+  @spec update_password(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  def update_password(conn, %{"value" => value, "user" => user_params}) do
     code = Account.get_code(value, preload: [:user])
 
     cond do
@@ -337,25 +332,15 @@ defmodule TeiserverWeb.Account.SessionController do
         |> put_flash(:danger, "Link cannot be found")
         |> redirect(to: "/")
 
-      Timex.compare(Timex.now(), code.expires) == 1 ->
+      DateTime.compare(DateTime.utc_now(), code.expires) == :gt ->
         conn
         |> put_flash(:danger, "Link has expired")
         |> redirect(to: "/")
 
-      pass1 != pass2 ->
-        conn
-        |> assign(:value, value)
-        |> put_flash(:danger, "Passwords need to match")
-        |> render("password_reset_form.html")
-
       true ->
-        user_params = %{
-          "password" => pass1
-        }
-
         case Account.password_reset_update_user(code.user, user_params) do
           {:ok, user} ->
-            Teiserver.Logging.Helpers.add_anonymous_audit_log(
+            LoggingHelpers.add_anonymous_audit_log(
               conn,
               "Account:User password reset",
               %{
@@ -373,12 +358,74 @@ defmodule TeiserverWeb.Account.SessionController do
               :success,
               "Your password has been reset; please login using the new details"
             )
-            |> Guardian.Plug.sign_out(clear_remember_me: true)
+            |> GuardianPlug.sign_out(clear_remember_me: true)
             |> redirect(to: "/")
 
-          {:error, _changeset} ->
-            raise "Error updating user password from password reset form"
+          {:error, %Ecto.Changeset{} = changeset} ->
+            render(conn, "password_reset_form.html",
+              user: code.user,
+              changeset: changeset,
+              value: value
+            )
         end
+    end
+  end
+
+  @spec gdpr_forget_warning(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  def gdpr_forget_warning(conn, _params) do
+    user_id = get_session(conn, :gdpr_forget_user_id)
+    %User{} = user = Account.get_user!(user_id)
+
+    # Need to assign it for the audit log to attach to the correct user though
+    # they are not logged in at this point
+    conn =
+      conn
+      |> assign(:current_user, user)
+
+    if UserLib.gdpr_forget_in_progress?(user) do
+      %AuditLog{} = LoggingHelpers.add_audit_log(conn, "GDPR forget login warning", %{})
+      website_url = Application.get_env(:teiserver, Teiserver)[:main_website]
+
+      conn
+      |> assign(:user, user)
+      |> assign(:website_url, website_url)
+      |> render("gdpr_forget_warning.html")
+    else
+      conn
+      |> redirect(to: ~p"/login")
+    end
+  end
+
+  @spec gdpr_forget_cancel_confirm(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  def gdpr_forget_cancel_confirm(conn, _params) do
+    user_id = get_session(conn, :gdpr_forget_user_id)
+    %User{} = user = Account.get_user(user_id)
+
+    # Need to assign it for the audit log to attach to the correct user though
+    # they are not logged in at this point
+    conn =
+      conn
+      |> assign(:current_user, user)
+
+    scope = %Scope{
+      user: user,
+      ip: conn.remote_ip
+    }
+
+    with {:ok, %User{gdpr_forget_after: nil}} <- UserLib.clear_gdpr_forget(user, scope),
+         %AuditLog{} <- LoggingHelpers.add_audit_log(conn, "Self-cleared GDPR forget", %{}) do
+      conn
+      |> put_flash(:success, "GDPR forget process cancelled, you can login normally again.")
+      |> redirect(to: ~p"/login")
+    else
+      error_result ->
+        Logger.error(
+          "Unable to execute gdpr_forget_cancel_confirm page, got: #{inspect(error_result)}"
+        )
+
+        conn
+        |> put_flash(:error, "Unable to cancel GDPR forget process. Please raise a ticket.")
+        |> redirect(to: ~p"/gdpr_forget")
     end
   end
 end

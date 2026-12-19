@@ -1,25 +1,27 @@
 defmodule Teiserver.Communication.DiscordChannelLib do
   @moduledoc false
-  use TeiserverWeb, :library_newform
+
+  alias Nostrum.Api.Channel
+  alias Nostrum.Api.Interaction
+  alias Nostrum.Api.Message
+  alias Nostrum.Api.User, as: NostrumUser
   alias Teiserver.Account
-  alias Teiserver.Communication.{DiscordChannel, DiscordChannelQueries}
-  alias Teiserver.Data.Types, as: T
+  alias Teiserver.Account.User
+  alias Teiserver.Communication.DiscordChannel
+  alias Teiserver.Communication.DiscordChannelQueries
+
+  use TeiserverWeb, :library_newform
 
   @spec special_channels() :: [String.t()]
   def special_channels do
     [
-      "Announcements",
       "Dev updates",
       "Main chat",
-      "Looking for players",
-      "New player chat",
       "Public moderation log",
       "Overwatch reports",
       "Moderation reports",
       "Server updates",
-      "Error updates",
-      "Github updates",
-      "Dev channel"
+      "Error updates"
     ]
   end
 
@@ -85,7 +87,11 @@ defmodule Teiserver.Communication.DiscordChannelLib do
   end
 
   def get_discord_channel(discord_channel_name) do
-    Teiserver.cache_get(:discord_channel_cache, discord_channel_name)
+    if use_discord?() do
+      Teiserver.cache_get(:discord_channel_cache, discord_channel_name)
+    else
+      nil
+    end
   end
 
   @doc """
@@ -173,7 +179,7 @@ defmodule Teiserver.Communication.DiscordChannelLib do
   defp cache_channel(channel), do: channel
 
   @spec pre_cache_discord_channels() :: :ok
-  def pre_cache_discord_channels() do
+  def pre_cache_discord_channels do
     list_discord_channels()
     |> Enum.each(&cache_channel/1)
   end
@@ -188,22 +194,92 @@ defmodule Teiserver.Communication.DiscordChannelLib do
     if use_discord?() do
       case get_channel_id_from_any(maybe_channel_id) do
         nil -> {:error, "No channel found"}
-        channel_id -> Nostrum.Api.Message.create(channel_id, message)
+        channel_id -> Message.create(channel_id, message)
       end
     else
       {:error, :discord_disabled}
     end
   end
 
-  @spec new_interaction_response(String.t(), non_neg_integer()) :: map
-  def new_interaction_response(message, flag \\ 0) do
+  @spec rename_discord_channel(String.t() | non_neg_integer(), String.t()) ::
+          {:ok, Nostrum.Struct.Message.t()} | {:error, any}
+  def rename_discord_channel(maybe_channel_id, new_name) do
+    if use_discord?() do
+      case get_channel_id_from_any(maybe_channel_id) do
+        nil ->
+          {:error, "No channel found"}
+
+        channel_id ->
+          Channel.modify(channel_id, %{
+            name: new_name
+          })
+      end
+    else
+      {:error, :discord_disabled}
+    end
+  end
+
+  @spec get_original_interaction_response(Nostrum.Struct.Interaction.t()) ::
+          Nostrum.Api.error() | {:ok, Nostrum.Struct.Message.t()}
+  def get_original_interaction_response(interaction) do
+    if use_discord?() do
+      Interaction.original_response(interaction)
+    else
+      {:error, :discord_disabled}
+    end
+  end
+
+  @spec respond_to_interaction(Nostrum.Struct.Interaction.t(), %{
+          optional(:type) => non_neg_integer(),
+          optional(:data) => map
+        }) :: {:ok} | Nostrum.Api.error() | {:error, :discord_disabled}
+  def respond_to_interaction(interaction, data) do
+    if use_discord?() do
+      Interaction.create_response(interaction, data)
+    else
+      {:error, :discord_disabled}
+    end
+  end
+
+  @spec create_interaction_followup_message(String.t(), map) ::
+          {:ok, Nostrum.Struct.Message.t()} | Nostrum.Api.error()
+  def create_interaction_followup_message(token, message_map) do
+    if use_discord?() do
+      Interaction.create_followup_message(token, message_map)
+    else
+      {:error, :discord_disabled}
+    end
+  end
+
+  @spec delete_interaction_response(Nostrum.Struct.Interaction.t()) :: {:ok} | Nostrum.Api.error()
+  def delete_interaction_response(interaction) do
+    if use_discord?() do
+      Interaction.delete_response(interaction)
+    else
+      {:error, :discord_disabled}
+    end
+  end
+
+  @spec new_interaction_response(%{
+          required(:content) => String.t(),
+          optional(:flags) => non_neg_integer(),
+          optional(:components) => list(Nostrum.Struct.Component.t())
+        }) :: map
+  def new_interaction_response(%{content: _content} = data) do
     %{
       type: 4,
-      data: %{
-        content: message,
-        flags: flag
-      }
+      data: data
     }
+  end
+
+  @spec edit_interaction_response(Nostrum.Struct.Interaction.t(), map()) ::
+          {:ok, Nostrum.Struct.Message.t()} | {:error, Nostrum.Api.error()}
+  def edit_interaction_response(interaction, %{} = changes) do
+    if use_discord?() do
+      Interaction.edit_response(interaction, changes)
+    else
+      {:error, :discord_disabled}
+    end
   end
 
   @spec get_discord_message(non_neg_integer | String.t(), non_neg_integer) ::
@@ -212,7 +288,7 @@ defmodule Teiserver.Communication.DiscordChannelLib do
     if use_discord?() do
       case get_channel_id_from_any(maybe_channel_id) do
         nil -> {:error, "No channel found"}
-        channel_id -> Nostrum.Api.Message.get(channel_id, message_id)
+        channel_id -> Message.get(channel_id, message_id)
       end
     else
       {:error, :discord_disabled}
@@ -220,7 +296,7 @@ defmodule Teiserver.Communication.DiscordChannelLib do
   end
 
   @spec edit_discord_message(non_neg_integer | String.t(), non_neg_integer, String.t()) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   def edit_discord_message(maybe_channel_id, message_id, new_message)
       when is_integer(message_id) do
     if use_discord?() do
@@ -229,7 +305,7 @@ defmodule Teiserver.Communication.DiscordChannelLib do
           {:error, "No channel found"}
 
         channel_id ->
-          Nostrum.Api.Message.edit(channel_id, message_id, content: new_message)
+          Message.edit(channel_id, message_id, content: new_message)
       end
     else
       {:error, :discord_disabled}
@@ -237,19 +313,19 @@ defmodule Teiserver.Communication.DiscordChannelLib do
   end
 
   @spec delete_discord_message(non_neg_integer | String.t(), non_neg_integer) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   def delete_discord_message(maybe_channel_id, message_id) do
     if use_discord?() do
       case get_channel_id_from_any(maybe_channel_id) do
         nil -> {:error, "No channel found"}
-        channel_id -> Nostrum.Api.Message.delete(channel_id, message_id)
+        channel_id -> Message.delete(channel_id, message_id)
       end
     else
       {:error, :discord_disabled}
     end
   end
 
-  @spec send_discord_dm(T.userid(), String.t()) :: map | nil | {:error, String.t()}
+  @spec send_discord_dm(User.id(), String.t()) :: map | nil | {:error, any()}
   def send_discord_dm(userid, message) do
     if use_discord?() do
       user = Account.get_user_by_id(userid)
@@ -258,32 +334,30 @@ defmodule Teiserver.Communication.DiscordChannelLib do
         user == nil ->
           {:error, "No user"}
 
-        user.discord_dm_channel_id != nil ->
-          new_discord_message(user.discord_dm_channel_id, message)
-
         user.discord_id != nil ->
-          case Nostrum.Api.User.create_dm(user.discord_id) do
+          case NostrumUser.create_dm(user.discord_id) do
             {:ok, %{id: channel_id}} ->
-              Account.update_cache_user(user.id, %{discord_dm_channel_id: channel_id})
               new_discord_message(channel_id, message)
 
-            _ ->
+            _error ->
               {:error, "Unable to created DM channel"}
           end
 
         true ->
           {:error, "No discord id for user"}
       end
+    else
+      {:error, :discord_disabled}
     end
   end
 
   @spec create_discord_reaction(non_neg_integer | String.t(), non_neg_integer, String.t()) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   def create_discord_reaction(maybe_channel_id, message_id, emoji) do
     if use_discord?() do
       case get_channel_id_from_any(maybe_channel_id) do
         nil -> {:error, "No channel found"}
-        channel_id -> Nostrum.Api.Message.react(channel_id, message_id, URI.encode(emoji))
+        channel_id -> Message.react(channel_id, message_id, URI.encode(emoji))
       end
     else
       {:error, :discord_disabled}
@@ -291,12 +365,12 @@ defmodule Teiserver.Communication.DiscordChannelLib do
   end
 
   @spec delete_discord_reaction(non_neg_integer | String.t(), non_neg_integer, String.t()) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   def delete_discord_reaction(maybe_channel_id, message_id, emoji) do
     if use_discord?() do
       case get_channel_id_from_any(maybe_channel_id) do
         nil -> {:error, "No channel found"}
-        channel_id -> Nostrum.Api.Message.unreact(channel_id, message_id, URI.encode(emoji))
+        channel_id -> Message.unreact(channel_id, message_id, URI.encode(emoji))
       end
     else
       {:error, :discord_disabled}
@@ -325,12 +399,12 @@ defmodule Teiserver.Communication.DiscordChannelLib do
   end
 
   @spec use_discord?() :: boolean
-  def use_discord?() do
+  def use_discord? do
     Application.get_env(:teiserver, Teiserver)[:enable_discord_bridge]
   end
 
   @spec get_guild_id() :: integer | nil
-  def get_guild_id() do
+  def get_guild_id do
     Application.get_env(:teiserver, Teiserver.Bridge.DiscordBridgeBot)[:guild_id]
   end
 end

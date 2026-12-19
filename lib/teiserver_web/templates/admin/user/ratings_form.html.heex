@@ -1,11 +1,5 @@
 <% bsname = view_colour() %>
 
-{render(
-  TeiserverWeb.Admin.GeneralView,
-  "sub_menu.html",
-  Map.merge(assigns, %{active: "users"})
-)}
-
 <script type="text/javascript">
   function new_rating_value(index) {
     skill = $("#" + index + "_skill").val();
@@ -21,18 +15,16 @@
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(
-          TeiserverWeb.Admin.UserView,
-          "section_menu.html",
-          Map.merge(assigns, %{
-            active: "ratings_form"
-          })
-        )}
+        <TeiserverWeb.Components.Admin.UserComponents.section_menu
+          active="ratings_form"
+          colour={bsname}
+          current_user={@current_user}
+        />
 
         <hr />
 
         <form
-          action={Routes.ts_admin_user_path(@conn, :ratings_post, @user)}
+          action={~p"/teiserver/admin/users/ratings_post/#{@user.id}"}
           method="post"
           class=""
         >
@@ -127,7 +119,7 @@
             </div>
           <% end %>
 
-          <a href={Routes.ts_admin_user_path(@conn, :ratings, @user)} class="btn btn-secondary">
+          <a href={~p"/teiserver/admin/users/ratings/#{@user.id}"} class="btn btn-secondary">
             Cancel
           </a>
 

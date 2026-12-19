@@ -1,13 +1,14 @@
 defmodule Teiserver.Communication do
-  @moduledoc """
+  @moduledoc false
 
-  """
-  import Ecto.Query, warn: false
+  alias Teiserver.Account.User
+  alias Teiserver.Communication.DiscordChannel
+  alias Teiserver.Communication.DiscordChannelLib
+  alias Teiserver.Communication.TextCallback
+  alias Teiserver.Communication.TextCallbackLib
   alias Teiserver.Helper.QueryHelpers
   alias Teiserver.Repo
-  alias Teiserver.Data.Types, as: T
-
-  alias Teiserver.Communication.{TextCallback, TextCallbackLib}
+  import Ecto.Query, warn: false
 
   @spec lobby_text_callback(List.t()) :: Ecto.Query.t()
   def lobby_text_callback(args) do
@@ -85,10 +86,15 @@ defmodule Teiserver.Communication do
       nil
 
   """
-  @spec get_text_callback(Integer.t() | List.t()) :: TextCallback.t()
-  @spec get_text_callback(Integer.t(), List.t()) :: TextCallback.t()
-  def get_text_callback(id) when not is_list(id) do
+  @spec get_text_callback(Integer.t() | List.t()) :: TextCallback.t() | nil
+  @spec get_text_callback(Integer.t(), List.t()) :: TextCallback.t() | nil
+  def get_text_callback(id) when is_integer(id) do
     lobby_text_callback(id, [])
+    |> Repo.one()
+  end
+
+  def get_text_callback(name) when is_binary(name) do
+    lobby_text_callback(nil, search: [name: name])
     |> Repo.one()
   end
 
@@ -159,6 +165,7 @@ defmodule Teiserver.Communication do
           {:ok, TextCallback.t()} | {:error, Ecto.Changeset.t()}
   def delete_text_callback(%TextCallback{} = text_callback) do
     Repo.delete(text_callback)
+    |> TextCallbackLib.delete_text_callback_cache()
   end
 
   @doc """
@@ -170,20 +177,33 @@ defmodule Teiserver.Communication do
       %Ecto.Changeset{source: %TextCallback{}}
 
   """
-  @spec change_text_callback(TextCallback.t()) :: Ecto.Changeset.t()
-  def change_text_callback(%TextCallback{} = text_callback) do
-    TextCallback.changeset(text_callback, %{})
+  @spec change_text_callback(TextCallback.t(), map()) :: Ecto.Changeset.t()
+  def change_text_callback(%TextCallback{} = text_callback, params \\ %{}) do
+    TextCallback.changeset(text_callback, params)
   end
 
-  @spec build_text_callback_cache() :: :ok
-  defdelegate build_text_callback_cache, to: TextCallbackLib
+  @doc """
+  Returns the distinct list of text callback categories.
+
+  ## Examples
+
+      iex> list_text_callback_categories()
+      ["default", "moderation", "guide", ...]
+
+  """
+  @spec list_text_callback_categories() :: [String.t()]
+  def list_text_callback_categories do
+    from(tc in TextCallback,
+      distinct: true,
+      select: tc.category,
+      order_by: tc.category
+    )
+    |> Repo.all()
+  end
 
   @spec update_text_callback_cache({:ok, TextCallback.t()} | {:error, Ecto.Changeset.t()}) ::
           {:ok, TextCallback.t()} | {:error, Ecto.Changeset.t()}
   defdelegate update_text_callback_cache(args), to: TextCallbackLib
-
-  @spec lookup_text_callback_from_trigger(String.t()) :: TextCallback.t() | nil
-  defdelegate lookup_text_callback_from_trigger(trigger), to: TextCallbackLib
 
   @spec can_trigger_callback?(non_neg_integer() | TextCallback.t(), non_neg_integer()) ::
           TextCallback.t() | nil
@@ -193,18 +213,16 @@ defmodule Teiserver.Communication do
   defdelegate set_last_triggered_time(text_callback, channel_id), to: TextCallbackLib
 
   # Discord channels
-  alias Teiserver.Communication.{DiscordChannel, DiscordChannelLib}
-
   @spec list_discord_channels() :: [DiscordChannel]
   defdelegate list_discord_channels(), to: DiscordChannelLib
 
   @spec list_discord_channels(list) :: [DiscordChannel]
   defdelegate list_discord_channels(args), to: DiscordChannelLib
 
-  @spec get_discord_channel!(non_neg_integer()) :: DiscordChannel.t()
+  @spec get_discord_channel!(non_neg_integer() | String.t()) :: DiscordChannel.t()
   defdelegate get_discord_channel!(discord_channel_id), to: DiscordChannelLib
 
-  @spec get_discord_channel(non_neg_integer()) :: DiscordChannel.t() | nil
+  @spec get_discord_channel(non_neg_integer() | String.t()) :: DiscordChannel.t() | nil
   defdelegate get_discord_channel(discord_channel_id), to: DiscordChannelLib
 
   @spec create_discord_channel() :: {:ok, DiscordChannel} | {:error, Ecto.Changeset}
@@ -233,33 +251,58 @@ defmodule Teiserver.Communication do
           {:ok, Nostrum.Struct.Message.t()} | {:error, any}
   defdelegate new_discord_message(channel_id, message), to: DiscordChannelLib
 
-  @spec new_interaction_response(String.t()) :: map
-  defdelegate new_interaction_response(message), to: DiscordChannelLib
+  @spec rename_discord_channel(String.t() | non_neg_integer(), String.t()) ::
+          {:ok, Nostrum.Struct.Message.t()} | {:error, any}
+  defdelegate rename_discord_channel(channel_id, new_name), to: DiscordChannelLib
 
-  @spec new_interaction_response(String.t(), non_neg_integer()) :: map
-  defdelegate new_interaction_response(message, flag), to: DiscordChannelLib
+  @spec get_original_interaction_response(Interaction.t()) ::
+          Nostrum.Api.error() | {:ok, Nostrum.Struct.Message.t()}
+  defdelegate get_original_interaction_response(interaction), to: DiscordChannelLib
+
+  @spec respond_to_interaction(Nostrum.Struct.Interaction.t(), %{
+          optional(:type) => non_neg_integer(),
+          optional(:data) => map
+        }) :: map
+  defdelegate respond_to_interaction(interaction, data), to: DiscordChannelLib
+
+  @spec create_interaction_followup_message(String.t(), map) ::
+          {:ok, Nostrum.Struct.Message.t()} | Nostrum.Api.error()
+  defdelegate create_interaction_followup_message(token, message_map), to: DiscordChannelLib
+
+  @spec delete_interaction_response(Interaction.t()) :: {:ok} | Nostrum.Api.error()
+  defdelegate delete_interaction_response(interaction), to: DiscordChannelLib
+
+  @spec new_interaction_response(%{
+          required(:content) => String.t(),
+          optional(:flags) => non_neg_integer(),
+          optional(:components) => list(Nostrum.Struct.Component.t())
+        }) :: map
+  defdelegate new_interaction_response(data), to: DiscordChannelLib
+
+  @spec edit_interaction_response(Nostrum.Struct.Interaction.t(), map()) :: map
+  defdelegate edit_interaction_response(interaction, changes), to: DiscordChannelLib
 
   @spec get_discord_message(non_neg_integer | String.t(), non_neg_integer) ::
           {:ok, Nostrum.Struct.Message.t()} | {:error, any()} | nil
   defdelegate get_discord_message(channel_id, message_id), to: DiscordChannelLib
 
   @spec edit_discord_message(non_neg_integer | String.t(), non_neg_integer, String.t()) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   defdelegate edit_discord_message(channel_id, message_id, new_message), to: DiscordChannelLib
 
   @spec delete_discord_message(non_neg_integer | String.t(), non_neg_integer) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   defdelegate delete_discord_message(channel_id, message_id), to: DiscordChannelLib
 
-  @spec send_discord_dm(T.userid(), String.t()) :: map | nil | {:error, String.t()}
+  @spec send_discord_dm(User.id(), String.t()) :: map | nil | {:error, any()}
   defdelegate send_discord_dm(userid, message), to: DiscordChannelLib
 
   @spec create_discord_reaction(non_neg_integer | String.t(), non_neg_integer, String.t()) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   defdelegate create_discord_reaction(channel_id, message_id, emoji), to: DiscordChannelLib
 
   @spec delete_discord_reaction(non_neg_integer | String.t(), non_neg_integer, String.t()) ::
-          map | nil | {:error, String.t()}
+          map | nil | {:error, any()}
   defdelegate delete_discord_reaction(channel_id, message_id, emoji), to: DiscordChannelLib
 
   @doc """

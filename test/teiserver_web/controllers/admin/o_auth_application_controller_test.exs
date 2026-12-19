@@ -1,12 +1,20 @@
 defmodule TeiserverWeb.Admin.OAuthApplicationControllerTest do
-  use TeiserverWeb.ConnCase
-
+  alias Teiserver.Account.Auth
+  alias Teiserver.Helpers.GeneralTestLib
   alias Teiserver.OAuth
   alias Teiserver.OAuth.Application
+  alias Teiserver.OAuthFixtures
+  alias Teiserver.TeiserverTestLib
+
+  use TeiserverWeb.ConnCase
 
   defp setup_user(_context) do
-    Central.Helpers.GeneralTestLib.conn_setup(Teiserver.TeiserverTestLib.admin_permissions())
-    |> Teiserver.TeiserverTestLib.conn_setup()
+    {:ok, ctx} =
+      GeneralTestLib.conn_setup(TeiserverTestLib.admin_permissions())
+      |> TeiserverTestLib.conn_setup()
+
+    Auth.add_roles(ctx[:user], ["Admin"])
+    {:ok, ctx}
   end
 
   defp setup_app(context) do
@@ -32,7 +40,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationControllerTest do
 
     test "with some applications", %{conn: conn, user: user} do
       Enum.each(1..5, fn i ->
-        {:ok, _} =
+        {:ok, _app} =
           OAuth.create_application(%{
             name: "generic name #{i}",
             uid: "generic_name_#{i}",
@@ -59,6 +67,23 @@ defmodule TeiserverWeb.Admin.OAuthApplicationControllerTest do
       assert %{id: id} = redirected_params(conn)
       conn = get(conn, ~p"/teiserver/admin/oauth_application/#{id}")
       assert html_response(conn, 200) =~ "generic name"
+      db_app_id = OAuth.get_application_by_uid(data["application"]["uid"]).id
+      assert id == to_string(db_app_id)
+    end
+
+    test "confidential client has secret", %{conn: conn, user: user} do
+      data = valid_app_attr(user) |> put_in(["application", "confidential?"], true)
+      conn = post(conn, ~p"/teiserver/admin/oauth_application", data)
+      assert %{id: id} = redirected_params(conn)
+      conn = get(conn, ~p"/teiserver/admin/oauth_application/#{id}")
+      resp = assert html_response(conn, 200)
+      assert resp =~ "generic name"
+      db_app = OAuth.get_application_by_uid(data["application"]["uid"])
+      assert String.starts_with?(db_app.secret, "$argon2")
+      {:ok, parsed} = Floki.parse_document(resp)
+      element = Floki.find(parsed, "#plain_client_secret")
+      secret = Floki.text(element)
+      assert Argon2.verify_pass(secret, db_app.secret)
     end
 
     test "must provide email of valid user", %{conn: conn, user: user} do
@@ -129,6 +154,48 @@ defmodule TeiserverWeb.Admin.OAuthApplicationControllerTest do
       assert conn.status == 200
       assert %Application{} = updated_app = OAuth.get_application_by_uid(app.uid)
       assert updated_app.scopes == app.scopes
+    end
+
+    test "doesn't update secret when already set", %{conn: conn} = ctx do
+      app =
+        OAuthFixtures.app_attrs(ctx[:user].id)
+        |> Map.put(:confidential?, true)
+        |> OAuthFixtures.create_app()
+
+      data = %{"confidential?" => "true"}
+
+      conn = patch(conn, ~p"/teiserver/admin/oauth_application/#{app.id}", application: data)
+      assert conn.status == 200
+      assert %Application{} = updated_app = OAuth.get_application_by_uid(app.uid)
+      assert updated_app.secret == app.secret
+    end
+
+    test "doesn't update secret if `confidential?` isn't provided", %{conn: conn} = ctx do
+      app =
+        OAuthFixtures.app_attrs(ctx[:user].id)
+        |> Map.put(:confidential?, true)
+        |> OAuthFixtures.create_app()
+
+      data = %{}
+
+      conn = patch(conn, ~p"/teiserver/admin/oauth_application/#{app.id}", application: data)
+      assert conn.status == 200
+      assert %Application{} = updated_app = OAuth.get_application_by_uid(app.uid)
+      assert updated_app.secret == app.secret
+    end
+
+    test "delete secret when confidential? is unchecked", %{conn: conn} = ctx do
+      app =
+        OAuthFixtures.app_attrs(ctx[:user].id)
+        |> Map.put(:confidential?, true)
+        |> OAuthFixtures.create_app()
+
+      data = %{"confidential?" => "false"}
+
+      conn = patch(conn, ~p"/teiserver/admin/oauth_application/#{app.id}", application: data)
+      assert conn.status == 200
+      assert %Application{} = updated_app = OAuth.get_application_by_uid(app.uid)
+      assert updated_app.secret == nil
     end
   end
 

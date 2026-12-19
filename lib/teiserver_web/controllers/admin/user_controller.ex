@@ -1,12 +1,22 @@
 defmodule TeiserverWeb.Admin.UserController do
   @moduledoc false
-  require Logger
+
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.RoleLib
+  alias Teiserver.Account.SmurfMergeTask
+  alias Teiserver.Account.TOTPLib
+  alias Teiserver.Account.UserLib
+  alias Teiserver.Battle
+  alias Teiserver.Battle.BalanceLib
+  alias Teiserver.Game
+  alias Teiserver.Game.MatchRatingLib
+  alias Teiserver.Moderation.RefreshUserRestrictionsTask
+
   use TeiserverWeb, :controller
 
-  alias Teiserver.{Account, Chat, Game}
-  alias Teiserver.Account.{UserLib, RoleLib, TOTPLib}
-  alias Teiserver.Battle.BalanceLib
-  alias Teiserver.Game.MatchRatingLib
+  require Logger
+
   import Teiserver.Helper.NumberHelper, only: [int_parse: 1, float_parse: 1]
 
   plug(AssignPlug,
@@ -14,20 +24,23 @@ defmodule TeiserverWeb.Admin.UserController do
     sub_menu_active: "user"
   )
 
+  action_fallback TeiserverWeb.Controllers.BodyguardFallback
+
   plug(Bodyguard.Plug.Authorize,
-    policy: Teiserver.Account.Auth,
+    policy: Teiserver.Account.UserPolicy,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Auth, :current_user}
   )
 
   plug TeiserverWeb.Plugs.PaginationParams
 
-  plug(:add_breadcrumb, name: "Admin", url: "/teiserver/admin")
+  plug(:add_breadcrumb, name: "Admin", url: "/admin")
   plug(:add_breadcrumb, name: "Users", url: "/teiserver/admin/user")
 
   @spec index(Plug.Conn.t(), map) :: Plug.Conn.t()
   def index(conn, params) do
-    page = params["page"] - 1
+    page = params["page"]
     limit = params["limit"]
 
     search_term = get_search_term(params)
@@ -63,7 +76,8 @@ defmodule TeiserverWeb.Admin.UserController do
     total_pages = div(total_users - 1, limit) + 1
 
     if Enum.count(users) == 1 do
-      conn |> redirect(to: Routes.ts_admin_user_path(conn, :show, hd(users).id))
+      found_id = users |> hd() |> Map.get(:id)
+      conn |> redirect(to: ~p"/teiserver/admin/user/#{found_id}")
     else
       conn
       |> add_breadcrumb(name: "List users", url: conn.request_path)
@@ -80,7 +94,7 @@ defmodule TeiserverWeb.Admin.UserController do
 
   @spec search(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def search(conn, params) do
-    page = params["page"] - 1
+    page = params["page"]
     limit = params["limit"]
 
     id_list =
@@ -100,7 +114,6 @@ defmodule TeiserverWeb.Admin.UserController do
       (Account.list_users(
          search: [
            name_or_email: Map.get(params, "name", "") |> String.trim(),
-           bot: params["search"]["bot"],
            has_role: params["search"]["role"],
            ip: params["search"]["ip"],
            lobby_client: params["search"]["lobby_client"],
@@ -120,7 +133,6 @@ defmodule TeiserverWeb.Admin.UserController do
       Account.count_users(
         search: [
           name_or_email: Map.get(params, "name", "") |> String.trim(),
-          bot: params["search"]["bot"],
           has_role: params["search"]["role"],
           ip: params["search"]["ip"],
           lobby_client: params["search"]["lobby_client"],
@@ -143,48 +155,12 @@ defmodule TeiserverWeb.Admin.UserController do
     |> render("index.html")
   end
 
-  @spec data_search(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def data_search(conn, params) do
-    users =
-      if params["data_search"] == nil do
-        []
-      else
-        id_list =
-          Teiserver.Account.list_user_stats(
-            search: [
-              data_equal: {"hardware:gpuinfo", params["data_search"]["gpu"]},
-              data_equal: {"hardware:cpuinfo", params["data_search"]["cpu"]},
-              data_equal: {"hardware:osinfo", params["data_search"]["os"]},
-              data_equal: {"hardware:raminfo", params["data_search"]["ram"]},
-              data_equal: {"hardware:displaymax", params["data_search"]["screen"]},
-              data_equal:
-                {params["data_search"]["custom_field"], params["data_search"]["custom_value"]}
-            ],
-            select: [:user_id],
-            limit: :infinity
-          )
-          |> Stream.map(fn stats -> stats.user_id end)
-          |> Enum.to_list()
-
-        Account.list_users(search: [id_in: id_list])
-      end
-
-    user_stats = for user <- users, do: Account.get_user_stat_data(user.id)
-
-    conn
-    |> add_breadcrumb(name: "Data search", url: conn.request_path)
-    |> assign(:params, params["data_search"])
-    |> assign(:data_search, true)
-    |> assign(:users, Enum.zip(users, user_stats))
-    |> render("index.html")
-  end
-
   @spec show(Plug.Conn.t(), map) :: Plug.Conn.t()
   def show(conn, %{"id" => id}) do
     user = Account.get_user(id)
 
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
+    case UserLib.has_access(user, conn) do
+      {true, _role} ->
         user
         |> UserLib.make_favourite()
         |> insert_recently(conn)
@@ -199,20 +175,11 @@ defmodule TeiserverWeb.Admin.UserController do
             :__struct__,
             :__meta__,
             :user_configs,
-            :clan,
             :smurf_of,
             :user_stat,
+            :notes,
             :data
           ])
-
-        cache_user = Account.get_user_by_id(user.id)
-
-        extra_cache_keys =
-          cache_user
-          |> Map.keys()
-          |> Enum.reject(fn cache_user_key ->
-            Enum.member?(Map.keys(json_user), cache_user_key)
-          end)
 
         conn
         |> assign(:user, user)
@@ -222,8 +189,7 @@ defmodule TeiserverWeb.Admin.UserController do
         |> assign(:role_data, RoleLib.role_data())
         |> assign(:section_menu_active, "show")
         |> assign(:json_user, json_user)
-        |> assign(:cache_user, cache_user)
-        |> assign(:extra_cache_keys, extra_cache_keys)
+        |> assign(:has_active_mfa?, has_active_mfa?(user.id))
         |> add_breadcrumb(name: "Show: #{user.name}", url: conn.request_path)
         |> render("show.html")
 
@@ -232,204 +198,26 @@ defmodule TeiserverWeb.Admin.UserController do
         |> put_flash(:danger, "This is a restricted user")
         |> redirect(to: ~p"/teiserver/admin/user")
 
-      _ ->
+      _no_access ->
         conn
         |> put_flash(:danger, "Unable to access this user")
         |> redirect(to: ~p"/teiserver/admin/user")
     end
-  end
-
-  @spec edit(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def edit(conn, %{"id" => id}) do
-    user = Account.get_user(id)
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
-        changeset = Account.change_user(user)
-
-        conn
-        |> assign(:user, user)
-        |> assign(:changeset, changeset)
-        |> assign(:management_roles, RoleLib.management_roles())
-        |> assign(:moderation_roles, RoleLib.moderation_roles())
-        |> assign(:staff_roles, RoleLib.staff_roles())
-        |> assign(:community_roles, RoleLib.community_roles())
-        |> assign(:privileged_roles, RoleLib.privileged_roles())
-        |> assign(:property_roles, RoleLib.property_roles())
-        |> assign(:role_styling_map, RoleLib.role_data())
-        |> add_breadcrumb(name: "Edit: #{user.name}", url: conn.request_path)
-        |> render("edit.html")
-
-      _ ->
-        conn
-        |> put_flash(:danger, "Unable to access this user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-    end
-  end
-
-  @spec update(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def update(conn, %{"id" => id, "user" => user_params}) do
-    current_user = conn.assigns.current_user
-    user = Account.get_user!(id)
-
-    # We decache now and later to ensure we decache data as it stands too
-    Account.decache_user(user.id)
-
-    changeable_roles =
-      cond do
-        Enum.member?(current_user.roles, "Server") ->
-          RoleLib.allowed_role_management("Server")
-
-        Enum.member?(current_user.roles, "Admin") ->
-          RoleLib.allowed_role_management("Admin")
-
-        Enum.member?(current_user.roles, "Moderator") ->
-          RoleLib.allowed_role_management("Moderator")
-
-        true ->
-          []
-      end
-
-    # Go through all roles, any we're not allowed to change
-    # we leave as they are, any we are we do stuff with
-    new_roles =
-      RoleLib.all_role_names()
-      |> Enum.map(fn role_name ->
-        selected =
-          if Enum.member?(changeable_roles, role_name) do
-            user_params[role_name] == "true"
-          else
-            Enum.member?(user.roles, role_name)
-          end
-
-        if selected do
-          role_name
-        end
-      end)
-      |> Enum.reject(&(&1 == nil))
-      |> Enum.uniq()
-
-    roles_changed = MapSet.new(new_roles) != MapSet.new(user.roles)
-
-    permissions =
-      new_roles
-      |> Enum.map(fn role_name ->
-        role_def = RoleLib.role_data(role_name)
-        [role_name | role_def.contains]
-      end)
-      |> List.flatten()
-      |> Enum.uniq()
-
-    data =
-      Map.merge(user.data || %{}, %{
-        "bot" => Enum.member?(permissions, "Bot"),
-        "moderator" => Enum.member?(permissions, "Moderator"),
-        "verified" => user_params["verified"] == "true",
-        "roles" => new_roles
-      })
-
-    user_params =
-      Map.merge(user_params, %{
-        "data" => data,
-        "permissions" => permissions,
-        "roles" => new_roles
-      })
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
-        change_result =
-          cond do
-            allow?(conn, "Server") ->
-              Account.server_update_user(user, user_params)
-
-            allow?(conn, "Admin") ->
-              Account.server_limited_update_user(user, user_params)
-
-            allow?(conn, "Moderator") ->
-              Account.server_limited_update_user(user, user_params)
-          end
-
-        case change_result do
-          {:ok, user} ->
-            Account.decache_user(user.id)
-
-            if roles_changed do
-              Teiserver.Player.update_user_roles(user.id, user.roles)
-            end
-
-            conn
-            |> put_flash(:info, "User updated successfully.")
-            # |> redirect(to: ~p"/teiserver/admin/user")
-            |> redirect(to: ~p"/teiserver/admin/user/#{user.id}")
-
-          {:error, %Ecto.Changeset{} = changeset} ->
-            render(conn, "edit.html", user: user, changeset: changeset)
-        end
-
-      _ ->
-        conn
-        |> put_flash(:danger, "Unable to access this user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-    end
-  end
-
-  @spec reset_password(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def reset_password(conn, %{"id" => id}) do
-    user = Account.get_user!(id)
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {false, :not_found} ->
-        conn
-        |> put_flash(:danger, "Unable to find that user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-
-      {false, :no_access} ->
-        conn
-        |> put_flash(:danger, "Unable to find that user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-
-      {true, _} ->
-        case Teiserver.EmailHelper.send_password_reset(user) do
-          :ok ->
-            conn
-            |> put_flash(:success, "Password reset email sent to user")
-            |> redirect(to: ~p"/teiserver/admin/user/#{user}")
-
-          {:error, error} ->
-            Logger.error(
-              "Failed to send password reset email to user at #{user.email}: #{inspect(error)}"
-            )
-
-            conn
-            |> put_flash(:error, "Oops, something went wrong resetting the password")
-            |> redirect(to: ~p"/teiserver/admin/user/#{user}")
-        end
-    end
-  end
-
-  @spec disable_totp(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def disable_totp(conn, %{"id" => id}) do
-    user = Account.get_user(id)
-    Teiserver.Account.TOTPLib.disable_totp(user.id)
-
-    conn
-    |> put_flash(:info, "Disabled 2FA for #{user.name}")
-    |> redirect(to: ~p"/teiserver/admin/user/#{user}")
   end
 
   @spec ratings(Plug.Conn.t(), map) :: Plug.Conn.t()
   def ratings(conn, %{"id" => id} = params) do
     user = Account.get_user(id)
 
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
+    case UserLib.has_access(user, conn) do
+      {true, _role} ->
         filter = params["filter"]
         filter_type_id = MatchRatingLib.rating_type_name_lookup()[filter]
         season = MatchRatingLib.active_season()
 
-        page = params["page"] - 1
+        page = params["page"]
 
-        limit = params["limit"] - 1
+        limit = params["limit"]
 
         ratings =
           Account.list_ratings(
@@ -497,7 +285,7 @@ defmodule TeiserverWeb.Admin.UserController do
         |> assign(:current_count, Enum.count(logs))
         |> render("ratings.html")
 
-      _ ->
+      _no_access ->
         conn
         |> put_flash(:danger, "Unable to access this user")
         |> redirect(to: ~p"/teiserver/admin/user")
@@ -508,8 +296,8 @@ defmodule TeiserverWeb.Admin.UserController do
   def ratings_form(conn, %{"id" => id}) do
     user = Account.get_user(id)
 
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
+    case UserLib.has_access(user, conn) do
+      {true, _role} ->
         ratings =
           Account.list_ratings(
             search: [
@@ -530,7 +318,7 @@ defmodule TeiserverWeb.Admin.UserController do
         |> add_breadcrumb(name: "Ratings form: #{user.name}", url: conn.request_path)
         |> render("ratings_form.html")
 
-      _ ->
+      _no_access ->
         conn
         |> put_flash(:danger, "Unable to access this user")
         |> redirect(to: ~p"/teiserver/admin/user")
@@ -541,8 +329,8 @@ defmodule TeiserverWeb.Admin.UserController do
   def ratings_post(conn, %{"id" => id} = params) do
     user = Account.get_user(id)
 
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
+    case UserLib.has_access(user, conn) do
+      {true, _role} ->
         changes =
           MatchRatingLib.rating_type_list()
           |> Enum.map(fn r -> {r, params[r]} end)
@@ -572,7 +360,7 @@ defmodule TeiserverWeb.Admin.UserController do
                     skill: new_skill,
                     uncertainty: new_uncertainty,
                     leaderboard_rating: new_leaderboard_rating,
-                    last_updated: Timex.now(),
+                    last_updated: DateTime.utc_now(),
                     season: MatchRatingLib.active_season()
                   })
 
@@ -582,7 +370,7 @@ defmodule TeiserverWeb.Admin.UserController do
                     skill: new_skill,
                     uncertainty: new_uncertainty,
                     leaderboard_rating: new_leaderboard_rating,
-                    last_updated: Timex.now(),
+                    last_updated: DateTime.utc_now(),
                     season: MatchRatingLib.active_season()
                   })
               end
@@ -591,7 +379,7 @@ defmodule TeiserverWeb.Admin.UserController do
               user_id: user.id,
               rating_type_id: rating_type_id,
               match_id: nil,
-              inserted_at: Timex.now(),
+              inserted_at: DateTime.utc_now(),
               season: MatchRatingLib.active_season(),
               value: %{
                 reason: "Manual adjustment",
@@ -611,7 +399,7 @@ defmodule TeiserverWeb.Admin.UserController do
 
         log_ids =
           changes
-          |> Enum.map(fn {_, log} -> log.id end)
+          |> Enum.map(fn {_type, log} -> log.id end)
 
         add_audit_log(conn, "Teiserver:Changed user rating", %{
           user_id: user.id,
@@ -620,41 +408,9 @@ defmodule TeiserverWeb.Admin.UserController do
 
         conn
         |> put_flash(:success, "Ratings updated")
-        |> redirect(to: Routes.ts_admin_user_path(conn, :ratings_form, user))
+        |> redirect(to: ~p"/teiserver/admin/users/ratings_form/#{user.id}")
 
-      _ ->
-        conn
-        |> put_flash(:danger, "Unable to access this user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-    end
-  end
-
-  @spec perform_action(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def perform_action(conn, %{"id" => id, "action" => action}) do
-    user = Account.get_user!(id)
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
-        result =
-          case action do
-            "recache" ->
-              Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(user.id)
-              Teiserver.CacheUser.recache_user(user.id)
-              {:ok, ""}
-
-            "reset_flood_protection" ->
-              ConCache.put(:teiserver_login_count, user.id, 0)
-              {:ok, ""}
-          end
-
-        case result do
-          {:ok, tab} ->
-            conn
-            |> put_flash(:info, "Action performed.")
-            |> redirect(to: Routes.ts_admin_user_path(conn, :applying, user) <> "?tab=#{tab}")
-        end
-
-      _ ->
+      _no_access ->
         conn
         |> put_flash(:danger, "Unable to access this user")
         |> redirect(to: ~p"/teiserver/admin/user")
@@ -665,8 +421,8 @@ defmodule TeiserverWeb.Admin.UserController do
   def smurf_search(conn, %{"id" => id}) do
     user = Account.get_user!(id)
 
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
+    case UserLib.has_access(user, conn) do
+      {true, _role} ->
         all_user_keys =
           Account.list_smurf_keys(
             search: [
@@ -679,7 +435,7 @@ defmodule TeiserverWeb.Admin.UserController do
 
         key_count_by_type_name =
           all_user_keys
-          |> Enum.group_by(fn k -> k.type.name end, fn _ -> 1 end)
+          |> Enum.group_by(fn k -> k.type.name end, fn _key -> 1 end)
           |> Enum.map(fn {k, vs} -> {k, Enum.count(vs)} end)
           |> Enum.sort(&<=/2)
 
@@ -691,7 +447,7 @@ defmodule TeiserverWeb.Admin.UserController do
 
         key_types =
           matching_keys
-          |> Enum.map(fn {{type, _value}, _} -> type end)
+          |> Enum.map(fn {{type, _value}, _matches} -> type end)
           |> Enum.uniq()
           |> Enum.sort()
 
@@ -703,7 +459,7 @@ defmodule TeiserverWeb.Admin.UserController do
           end)
           |> List.flatten()
           |> Map.new(fn user -> {user.id, user} end)
-          |> Enum.map(fn {_, user} -> user end)
+          |> Enum.map(fn {_id, user} -> user end)
           |> Enum.sort_by(
             fn user ->
               user.last_login
@@ -732,6 +488,28 @@ defmodule TeiserverWeb.Admin.UserController do
 
         stats = Account.get_user_stat_data(user.id)
 
+        games_allied =
+          users
+          |> Map.new(fn %{id: id} ->
+            {id,
+             Battle.list_matches(
+               search: [ally_opponent: {user.id, id, nil}],
+               limit: :infinity
+             )
+             |> length()}
+          end)
+
+        games_vs =
+          users
+          |> Map.new(fn %{id: id} ->
+            {id,
+             Battle.list_matches(
+               search: [ally_opponent: {user.id, nil, id}],
+               limit: :infinity
+             )
+             |> length()}
+          end)
+
         conn
         |> add_breadcrumb(name: "List of possible smurf accounts", url: conn.request_path)
         |> assign(:all_user_keys, all_user_keys)
@@ -744,9 +522,11 @@ defmodule TeiserverWeb.Admin.UserController do
         |> assign(:key_lookup, key_lookup)
         |> assign(:user_key_lookup, user_key_lookup)
         |> assign(:stats_map, stats_map)
+        |> assign(:games_allied, games_allied)
+        |> assign(:games_vs, games_vs)
         |> render("smurf_list.html")
 
-      _ ->
+      _no_access ->
         conn
         |> put_flash(:danger, "Unable to access this user")
         |> redirect(to: ~p"/teiserver/admin/user")
@@ -759,12 +539,12 @@ defmodule TeiserverWeb.Admin.UserController do
       {:ok, _smurf_key} ->
         conn
         |> put_flash(:info, "Key added successfully.")
-        |> redirect(to: ~p"/teiserver/admin/users/smurf_search/#{userid}")
+        |> redirect(to: ~p"/moderation/users/smurf_search/#{userid}")
 
       {:error, %Ecto.Changeset{} = _changeset} ->
         conn
         |> put_flash(:info, "Unable to add that key")
-        |> redirect(to: ~p"/teiserver/admin/users/smurf_search/#{userid}")
+        |> redirect(to: ~p"/moderation/users/smurf_search/#{userid}")
     end
   end
 
@@ -777,7 +557,7 @@ defmodule TeiserverWeb.Admin.UserController do
 
       conn
       |> put_flash(:success, "Key deleted")
-      |> redirect(to: Routes.ts_admin_user_path(conn, :smurf_search, key.user_id))
+      |> redirect(to: ~p"/moderation/users/smurf_search/#{key.user_id}")
     else
       conn
       |> put_flash(:info, "Unable to find that key")
@@ -790,94 +570,22 @@ defmodule TeiserverWeb.Admin.UserController do
     smurf_user = Account.get_user!(smurf_id)
     origin_user = Account.get_user!(origin_id)
 
-    access = {
-      Teiserver.Account.UserLib.has_access(smurf_user, conn),
-      Teiserver.Account.UserLib.has_access(origin_user, conn)
-    }
+    result =
+      UserLib.mark_user_as_smurf_of(conn.assigns.current_user, %{
+        smurf: smurf_user,
+        origin: origin_user
+      })
 
-    case access do
-      {{true, _}, {true, _}} ->
-        # If the origin user has a smurf_id somehow then we just point to that
-        origin_id = origin_user.smurf_of_id || origin_user.id
-        {:ok, _} = Account.script_update_user(smurf_user, %{"smurf_of_id" => origin_id})
-
-        Account.recache_user(smurf_user.id)
-
-        add_audit_log(conn, "Moderation:Mark as smurf", %{
-          smurf_userid: smurf_user.id,
-          origin_id: origin_user.id
-        })
-
-        # Now we update stats for the origin
-        smurf_count =
-          Account.list_users(
-            search: [
-              smurf_of: origin_user.id
-            ],
-            select: [:id]
-          )
-          |> Enum.count()
-
-        # And give the origin the smurfer role
-        Teiserver.CacheUser.add_roles(origin_user.id, ["Smurfer"])
-        Account.update_user_stat(origin_user.id, %{"smurf_count" => smurf_count})
-
-        Teiserver.Client.disconnect(smurf_user.id, "Marked as smurf")
-
+    case result do
+      :ok ->
         conn
         |> put_flash(:success, "Applied the changes")
-        |> redirect(to: ~p"/teiserver/admin/user/#{smurf_user.id}")
+        |> redirect(to: ~p"/moderation/users/#{smurf_user.id}")
 
-      _ ->
+      {:error, reason} ->
         conn
-        |> put_flash(:danger, "Unable to access at least one of these users")
-        |> redirect(to: ~p"/teiserver/admin/user")
-    end
-  end
-
-  @spec cancel_smurf_mark(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def cancel_smurf_mark(conn, %{"user_id" => id}) do
-    user = Account.get_user!(id)
-    origin_user_id = user.smurf_of_id
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
-        case Account.script_update_user(user, %{"smurf_of_id" => nil}) do
-          {:ok, user} ->
-            add_audit_log(conn, "Moderation:Cancel smurf mark", %{
-              smurf_userid: user.id,
-              origin_id: user.smurf_of_id
-            })
-
-            # Now we update stats for the origin
-            smurf_count =
-              Account.list_users(
-                search: [
-                  smurf_of: origin_user_id
-                ],
-                select: [:id]
-              )
-              |> Enum.count()
-
-            # And give the origin the smurfer role
-            if smurf_count == 0 do
-              Teiserver.CacheUser.remove_roles(origin_user_id, ["Smurfer"])
-            end
-
-            Account.update_user_stat(origin_user_id, %{"smurf_count" => smurf_count})
-
-            conn
-            |> put_flash(:info, "Smurf link broken.")
-            |> redirect(to: ~p"/teiserver/admin/user/#{user.id}")
-
-          {:error, %Ecto.Changeset{} = changeset} ->
-            render(conn, "edit.html", user: user, changeset: changeset)
-        end
-
-      _ ->
-        conn
-        |> put_flash(:danger, "Unable to access this user")
-        |> redirect(to: ~p"/teiserver/admin/user")
+        |> put_flash(:danger, "Marking failed: #{reason}")
+        |> redirect(to: ~p"/moderation/users")
     end
   end
 
@@ -887,19 +595,19 @@ defmodule TeiserverWeb.Admin.UserController do
     to_user = Account.get_user!(to_id)
 
     access = {
-      Teiserver.Account.UserLib.has_access(from_user, conn),
-      Teiserver.Account.UserLib.has_access(to_user, conn)
+      UserLib.has_access(from_user, conn),
+      UserLib.has_access(to_user, conn)
     }
 
     case access do
-      {{true, _}, {true, _}} ->
+      {{true, _role1}, {true, _role2}} ->
         conn
         |> add_breadcrumb(name: "Smurf merge form", url: conn.request_path)
         |> assign(:from_user, from_user)
         |> assign(:to_user, to_user)
         |> render("smurf_merge_form.html")
 
-      _ ->
+      _no_access ->
         conn
         |> put_flash(:danger, "Unable to access at least one of these users")
         |> redirect(to: ~p"/teiserver/admin/user")
@@ -912,18 +620,18 @@ defmodule TeiserverWeb.Admin.UserController do
     to_user = Account.get_user!(to_id)
 
     access = {
-      Teiserver.Account.UserLib.has_access(from_user, conn),
-      Teiserver.Account.UserLib.has_access(to_user, conn)
+      UserLib.has_access(from_user, conn),
+      UserLib.has_access(to_user, conn)
     }
 
     case access do
-      {{true, _}, {true, _}} ->
-        Teiserver.Account.SmurfMergeTask.perform(from_user.id, to_user.id, merge)
+      {{true, _role1}, {true, _role2}} ->
+        SmurfMergeTask.perform(from_user.id, to_user.id, merge)
 
         fields =
           merge
           |> Enum.filter(fn {_k, v} -> v == "true" end)
-          |> Enum.map(fn {k, _} -> k end)
+          |> Enum.map(fn {k, _v} -> k end)
 
         add_audit_log(conn, "Teiserver:Smurf merge", %{
           fields: fields,
@@ -935,97 +643,11 @@ defmodule TeiserverWeb.Admin.UserController do
         |> put_flash(:success, "Applied the changes")
         |> redirect(to: ~p"/teiserver/admin/user/#{to_user.id}")
 
-      _ ->
+      _no_access ->
         conn
         |> put_flash(:danger, "Unable to access at least one of these users")
         |> redirect(to: ~p"/teiserver/admin/user")
     end
-  end
-
-  @spec full_chat(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def full_chat(conn, %{"id" => id} = params) do
-    page =
-      Map.get(params, "page", 0)
-      |> int_parse()
-      |> max(0)
-
-    user = Account.get_user!(id)
-
-    mode =
-      case params["mode"] do
-        "room" -> "room"
-        _ -> "lobby"
-      end
-
-    messages =
-      case mode do
-        "lobby" ->
-          Chat.list_lobby_messages(
-            search: [
-              user_id: user.id
-            ],
-            limit: 250,
-            offset: page * 250,
-            order_by: "Newest first"
-          )
-
-        "room" ->
-          Chat.list_room_messages(
-            search: [
-              user_id: user.id
-            ],
-            limit: 250,
-            offset: page * 250,
-            order_by: "Newest first"
-          )
-      end
-
-    last_page = Enum.count(messages) < 250
-
-    conn
-    |> assign(:last_page, last_page)
-    |> assign(:page, page)
-    |> assign(:user, user)
-    |> assign(:mode, mode)
-    |> assign(:messages, messages)
-    |> add_breadcrumb(name: "Show: #{user.name}", url: ~p"/teiserver/admin/user/#{id}")
-    |> add_breadcrumb(name: "Chat logs", url: conn.request_path)
-    |> render("full_chat.html")
-  end
-
-  @spec relationships(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def relationships(conn, %{"id" => id}) do
-    user = Account.get_user!(id)
-    id = user.id
-
-    relationships = %{
-      friends: Account.list_friend_ids_of_user(id),
-      friend_requests: Account.list_incoming_friend_requests_of_userid(id),
-      followed: Account.list_userids_followed_by_userid(id),
-      ignored: Account.list_userids_ignored_by_userid(id),
-      avoided: Account.list_userids_avoided_by_userid(id),
-      avoiding: Account.list_userids_avoiding_this_userid(id),
-      blocked: Account.list_userids_blocked_by_userid(id),
-      blocking: Account.list_userids_blocking_this_userid(id)
-    }
-
-    user_ids =
-      relationships
-      |> Map.values()
-      |> List.flatten()
-      |> Enum.uniq()
-
-    lookup =
-      Account.list_users(search: [id_in: user_ids], limit: :infinity)
-      |> Map.new(fn u -> {u.id, u} end)
-
-    conn
-    |> assign(:user, user)
-    |> assign(:lookup, lookup)
-    |> assign(:relationships, relationships)
-    |> add_breadcrumb(name: "Show: #{user.name}", url: ~p"/teiserver/admin/user/#{id}")
-    |> add_breadcrumb(name: "Relationships", url: conn.request_path)
-    |> render("relationships.html")
   end
 
   @spec set_stat(Plug.Conn.t(), map) :: Plug.Conn.t()
@@ -1033,13 +655,12 @@ defmodule TeiserverWeb.Admin.UserController do
     user = Account.get_user!(userid)
 
     if value == "" do
-      Account.delete_user_stat_keys(int_parse(userid), [key])
+      userid |> int_parse() |> Account.delete_user_stat_keys([key])
     else
       Account.update_user_stat(user.id, %{key => value})
     end
 
-    Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(user.id)
-    Teiserver.CacheUser.recache_user(user.id)
+    RefreshUserRestrictionsTask.refresh_user(user.id)
 
     # Now we update stats for the origin
     smurf_count =
@@ -1051,64 +672,11 @@ defmodule TeiserverWeb.Admin.UserController do
       )
       |> Enum.count()
 
-    Teiserver.Account.update_user_stat(user.id, %{"smurf_count" => smurf_count})
+    Account.update_user_stat(user.id, %{"smurf_count" => smurf_count})
 
     conn
     |> put_flash(:success, "stat #{key} updated")
     |> redirect(to: ~p"/teiserver/admin/user/#{user.id}" <> "#details_tab")
-  end
-
-  @spec rename_form(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def rename_form(conn, %{"id" => id}) do
-    user = Account.get_user(id)
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
-        conn
-        |> assign(:user, user)
-        |> add_breadcrumb(name: "Rename: #{user.name}", url: conn.request_path)
-        |> render("rename_form.html")
-
-      _ ->
-        conn
-        |> put_flash(:danger, "Unable to access this user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-    end
-  end
-
-  @spec rename_post(Plug.Conn.t(), map) :: Plug.Conn.t()
-  def rename_post(conn, %{"id" => id, "new_name" => new_name}) do
-    user = Account.get_user(id)
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
-        admin_action = Teiserver.Account.AuthLib.allow?(conn, "admin.dev")
-
-        case Teiserver.CacheUser.rename_user(user.id, new_name, admin_action) do
-          :success ->
-            add_audit_log(conn, "Teiserver:Changed user name", %{
-              user_id: user.id,
-              from: user.name,
-              to: new_name
-            })
-
-            conn
-            |> put_flash(:success, "User renamed")
-            |> redirect(to: ~p"/teiserver/admin/user/#{user.id}")
-
-          {:error, reason} ->
-            conn
-            |> assign(:user, user)
-            |> put_flash(:danger, "Error with rename: #{reason}")
-            |> add_breadcrumb(name: "Rename: #{user.name}", url: conn.request_path)
-            |> render("rename_form.html")
-        end
-
-      _ ->
-        conn
-        |> put_flash(:danger, "Unable to access this user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-    end
   end
 
   @spec applying(Plug.Conn.t(), map()) :: Plug.Conn.t()
@@ -1140,39 +708,5 @@ defmodule TeiserverWeb.Admin.UserController do
 
   defp should_show_exact_match?(page, users, search_term) do
     page == 0 && Enum.count(users) > 20 && search_term != ""
-  end
-
-  @spec gdpr_clean(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def gdpr_clean(conn, %{"id" => id}) do
-    user = Account.get_user_by_id(id)
-
-    case Teiserver.Account.UserLib.has_access(user, conn) do
-      {true, _} ->
-        new_user =
-          Map.merge(user, %{
-            name: Ecto.UUID.generate(),
-            email: "#{user.id}@#{user.id}.#{user.id}",
-            password: UserLib.make_bot_password(),
-            country: "??"
-          })
-
-        Account.update_cache_user(user.id, new_user)
-
-        Account.delete_user_stat_keys(user.id, [
-          "first_ip",
-          "country",
-          "last_ip",
-          "previous_names"
-        ])
-
-        conn
-        |> put_flash(:success, "User GDPR cleaned")
-        |> redirect(to: ~p"/teiserver/admin/user/#{user.id}")
-
-      _ ->
-        conn
-        |> put_flash(:danger, "Unable to access this user")
-        |> redirect(to: ~p"/teiserver/admin/user")
-    end
   end
 end

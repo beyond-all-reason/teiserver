@@ -10,11 +10,10 @@
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(TeiserverWeb.Logging.AggregateViewLogView, "section_menu.html",
-          conn: @conn,
-          permissions: @current_user.permissions,
-          active: "perform"
-        )}
+        <TeiserverWeb.Components.Logging.AggregateViewLogComponents.section_menu
+          active="perform"
+          colour={bsname}
+        />
       </div>
     </div>
   </div>
@@ -25,7 +24,7 @@
     <div class={"card border-#{bsname} page-card"}>
       <div class="card-body">
         <form
-          action={Routes.logging_aggregate_view_log_path(@conn, :perform_post)}
+          action={~p"/logging/aggregate_views/perform"}
           id="main-form"
           method="post"
         >

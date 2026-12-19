@@ -1,18 +1,20 @@
 defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
   @moduledoc false
+
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.TeiserverTestLib
+
   use TeiserverWeb.ConnCase
 
   import Phoenix.LiveViewTest
   import Teiserver.MicroblogFixtures
-  alias Central.Helpers.GeneralTestLib
-  alias Teiserver.{TeiserverTestLib}
 
-  defp auth_setup(_) do
+  defp auth_setup(_context) do
     GeneralTestLib.conn_setup()
     |> TeiserverTestLib.conn_setup()
   end
 
-  defp filler_posts(_) do
+  defp filler_posts(_context) do
     tag1 = tag_fixture()
     tag2 = tag_fixture()
     tag3 = tag_fixture()
@@ -53,11 +55,10 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
   describe "Anon Index" do
     setup [:filler_posts]
 
-    @tag :needs_attention
     test "viewing the blog", %{conn: conn, post1: post1} do
       {:ok, index_live, html} = live(conn, ~p"/microblog")
 
-      assert html =~ "RSS"
+      assert main_blog_page?(html)
       assert html =~ "Post 1 title"
       assert html =~ "Post 2 title"
       assert html =~ "Post 3 title"
@@ -75,7 +76,7 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
       assert_redirect(index_live, ~p"/microblog/show/#{post1.id}")
 
       {:ok, _show_live, html} = live(conn, ~p"/microblog/show/#{post1.id}")
-      refute html =~ "RSS"
+      refute main_blog_page?(html)
       assert html =~ "Post 1 title"
       refute html =~ "Post 2 title"
       refute html =~ "Post 3 title"
@@ -93,11 +94,10 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
   describe "Index" do
     setup [:filler_posts, :auth_setup]
 
-    @tag :needs_attention
     test "User without preferences", %{conn: conn, user: _user, post1: post1} do
       {:ok, index_live, html} = live(conn, ~p"/microblog")
 
-      assert html =~ "RSS"
+      assert main_blog_page?(html)
       assert html =~ "Post 1 title"
       assert html =~ "Post 2 title"
       assert html =~ "Post 3 title"
@@ -115,7 +115,7 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
       assert_redirect(index_live, ~p"/microblog/show/#{post1.id}")
 
       {:ok, _show_live, html} = live(conn, ~p"/microblog/show/#{post1.id}")
-      refute html =~ "RSS"
+      refute main_blog_page?(html)
       assert html =~ "Post 1 title"
       refute html =~ "Post 2 title"
       refute html =~ "Post 3 title"
@@ -129,7 +129,7 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
       refute html =~ "Post 3 fold line"
     end
 
-    @tag :needs_attention
+    # https://github.com/beyond-all-reason/teiserver/actions/runs/28818003010/job/85462265013?pr=1338
     test "Including preferences", %{conn: conn, user: user, post3: post3, tag1: tag1} do
       user_preference_fixture(%{
         user_id: user.id,
@@ -142,7 +142,7 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
 
       {:ok, index_live, html} = live(conn, ~p"/microblog")
 
-      assert html =~ "RSS"
+      assert main_blog_page?(html)
       refute html =~ "Post 1 title"
       refute html =~ "Post 2 title"
       assert html =~ "Post 3 title"
@@ -160,7 +160,7 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
       assert_redirect(index_live, ~p"/microblog/show/#{post3.id}")
 
       {:ok, _show_live, html} = live(conn, ~p"/microblog/show/#{post3.id}")
-      refute html =~ "RSS"
+      refute main_blog_page?(html)
       refute html =~ "Post 1 title"
       refute html =~ "Post 2 title"
       assert html =~ "Post 3 title"
@@ -173,5 +173,17 @@ defmodule TeiserverWeb.Microblog.Blog.IndexLiveTest do
       refute html =~ "Post 2 fold line"
       assert html =~ "Post 3 fold line"
     end
+  end
+
+  defp main_blog_page?(full_html) do
+    {:ok, parsed} = Floki.parse_document(full_html)
+    # This is **janky as hell** ideally the page title wouldn't be in a random
+    # <h3> element, but in a semantic element. I cba to also fix the css now
+    # so this will do
+    txt =
+      Floki.find(parsed, "#main-blog-div h3")
+      |> Floki.text()
+
+    txt == "Blog"
   end
 end

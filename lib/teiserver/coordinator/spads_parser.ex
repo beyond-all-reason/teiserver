@@ -1,23 +1,25 @@
 defmodule Teiserver.Coordinator.SpadsParser do
   @moduledoc false
-  alias Teiserver.{CacheUser, Account, Telemetry, Battle}
+  alias Teiserver.Account
+  alias Teiserver.Battle
+  alias Teiserver.Telemetry
 
   @spec handle_in(String.t(), map()) :: {:host_update, map()} | nil
   def handle_in(msg, state) do
     cond do
       # Team Size
-      match = Regex.run(~r/teamSize=(\d)+/, msg) ->
-        [_, size] = match
+      match = Regex.run(~r/teamSize=(\d+)/, msg) ->
+        [_full, size] = match
         {:host_update, %{host_teamsize: String.to_integer(size)}}
 
       # Team count
-      match = Regex.run(~r/nbTeams=(\d)+/, msg) ->
-        [_, count] = match
+      match = Regex.run(~r/nbTeams=(\d+)/, msg) ->
+        [_full, count] = match
         {:host_update, %{host_teamcount: String.to_integer(count)}}
 
       # Kick or ban a player
       match = Regex.run(~r/Battle ban added for user "(\S+)" \(duration: .*? by (\S+)\)/, msg) ->
-        [_, _kicked_name, kicker_name] = match
+        [_full, _kicked_name, kicker_name] = match
         kicker_id = Account.get_userid_from_name(kicker_name)
         match_id = Battle.get_lobby_match_id(state.lobby_id)
 
@@ -29,8 +31,8 @@ defmodule Teiserver.Coordinator.SpadsParser do
 
       # Add a boss
       match = Regex.run(~r/Boss mode enabled for (\S+)/, msg) ->
-        [_, player_name] = match
-        player_id = CacheUser.get_userid(player_name)
+        [_full, player_name] = match
+        player_id = Account.get_userid_from_name(player_name)
 
         if player_id do
           new_bosses = [player_id | state.host_bosses]
@@ -45,8 +47,8 @@ defmodule Teiserver.Coordinator.SpadsParser do
 
       # Remove an individual boss
       match = Regex.run(~r/Boss mode disabled for (\S+) \(by \S+\)/, msg) ->
-        [_, player_name] = match
-        player_id = CacheUser.get_userid(player_name)
+        [_full, player_name] = match
+        player_id = Account.get_userid_from_name(player_name)
 
         {:host_update, %{host_bosses: List.delete(state.host_bosses, player_id)}}
 

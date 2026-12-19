@@ -1,18 +1,20 @@
 defmodule TeiserverWeb.Battle.MatchLive.Index do
+  alias Teiserver.Account
+  alias Teiserver.Battle
+  alias Teiserver.Battle.MatchLib
+  alias TeiserverWeb.Parsers.PaginationParams
   use TeiserverWeb, :live_view
-  alias Teiserver.{Account, Battle}
   import TeiserverWeb.PaginationComponents, only: [pagination: 1, build_pagination_url: 4]
 
-  @impl true
+  @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
-    game_types = ["Any type" | Teiserver.Battle.MatchLib.list_game_types()]
+    game_types = ["Any type" | MatchLib.list_game_types()]
 
     socket =
       socket
       |> assign(:site_menu_active, "match")
-      |> assign(:view_colour, Teiserver.Battle.MatchLib.colours())
+      |> assign(:view_colour, MatchLib.colours())
       |> assign(:game_types, game_types)
-      |> add_breadcrumb(name: "Matches", url: "/battle")
       |> default_filters()
       |> assign(:page, 0)
       |> assign(:limit, 100)
@@ -23,9 +25,9 @@ defmodule TeiserverWeb.Battle.MatchLive.Index do
     {:ok, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_params(params, _url, socket) do
-    parsed = TeiserverWeb.Parsers.PaginationParams.parse_params(params)
+    parsed = PaginationParams.parse_params(params)
 
     # Update filters from URL params
     updated_filters =
@@ -36,7 +38,7 @@ defmodule TeiserverWeb.Battle.MatchLive.Index do
 
     socket =
       socket
-      |> assign(:page, parsed.page - 1)
+      |> assign(:page, parsed.page)
       |> assign(:limit, parsed.limit)
       |> assign(:filters, updated_filters)
       |> update_match_list()
@@ -44,7 +46,7 @@ defmodule TeiserverWeb.Battle.MatchLive.Index do
     {:noreply, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_event("filter-update", event, %{assigns: %{filters: filters}} = socket) do
     [key] = event["_target"]
     value = event[key]
@@ -83,7 +85,7 @@ defmodule TeiserverWeb.Battle.MatchLive.Index do
           |> assign(:total_pages, max(1, div(total_count - 1, limit) + 1))
           |> assign(:current_count, Enum.count(matches))
 
-        _ ->
+        _other ->
           # Fallback if query fails
           socket
           |> assign(:matches, [])

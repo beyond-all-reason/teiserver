@@ -1,16 +1,19 @@
 defmodule TeiserverWeb.Battle.MatchLive.Chat do
   @moduledoc false
-  use TeiserverWeb, :live_view
-  alias Teiserver.{Account, Battle, Chat}
-  alias Teiserver.Battle.MatchLib
 
-  @impl true
+  alias Teiserver.Account
+  alias Teiserver.Battle
+  alias Teiserver.Battle.MatchLib
+  alias Teiserver.Chat
+  use TeiserverWeb, :live_view
+
+  @impl Phoenix.LiveView
   def mount(params, _session, socket) do
     socket =
       socket
       |> mount_require_all(["Overwatch"])
       |> assign(:site_menu_active, "match")
-      |> assign(:view_colour, Teiserver.Battle.MatchLib.colours())
+      |> assign(:view_colour, MatchLib.colours())
       |> assign(:tab, "details")
       |> assign(:highlight_map, %{})
       |> assign(:extra_url_parts, "")
@@ -20,7 +23,7 @@ defmodule TeiserverWeb.Battle.MatchLive.Chat do
     {:ok, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_params(%{"id" => id}, _url, socket) do
     socket =
       socket
@@ -32,12 +35,12 @@ defmodule TeiserverWeb.Battle.MatchLive.Chat do
     {:noreply, socket}
   end
 
-  # @impl true
+  # @impl Phoenix.LiveView
   # def handle_info({TeiserverWeb.CategoryLive.FormComponent, {:saved, category}}, socket) do
   #   {:noreply, stream_insert(socket, :categories, category)}
   # end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_event("filter-update", event, %{assigns: %{filters: filters}} = socket) do
     [key] = event["_target"]
     value = event[key]
@@ -107,7 +110,7 @@ defmodule TeiserverWeb.Battle.MatchLive.Chat do
       |> String.trim()
 
     messages =
-      Chat.list_lobby_messages(
+      Chat.list_spring_lobby_messages(
         search: [
           match_id: match_id,
           user_id_in: user_id_list,

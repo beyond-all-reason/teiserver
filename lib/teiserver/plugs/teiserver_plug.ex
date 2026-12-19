@@ -1,6 +1,8 @@
 defmodule Teiserver.ServerUserPlug do
+  @moduledoc false
+  alias Phoenix.LiveView.Utils, as: LiveViewUtils
+  alias Teiserver.Account
   import Plug.Conn
-  alias Teiserver.CacheUser
 
   def init(_opts) do
     # Keyword.fetch!(opts, :repo)
@@ -14,7 +16,7 @@ defmodule Teiserver.ServerUserPlug do
 
   def call(%{assigns: %{current_user: current_user}} = conn, _opts) do
     userid = current_user.id
-    server_user = CacheUser.get_user_by_id(userid)
+    server_user = Account.get_user_by_id(userid)
 
     conn
     |> assign(:server_user, server_user)
@@ -31,9 +33,9 @@ defmodule Teiserver.ServerUserPlug do
 
   def live_call(%{assigns: %{current_user: current_user}} = socket) do
     userid = current_user.id
-    server_user = CacheUser.get_user_by_id(userid)
+    server_user = Account.get_user_by_id(userid)
 
     socket
-    |> Phoenix.LiveView.Utils.assign(:server_user, server_user)
+    |> LiveViewUtils.assign(:server_user, server_user)
   end
 end

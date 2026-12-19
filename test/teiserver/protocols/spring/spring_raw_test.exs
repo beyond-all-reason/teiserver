@@ -1,4 +1,5 @@
 defmodule Teiserver.SpringRawTest do
+  alias Teiserver.Account
   use Teiserver.ServerCase, async: false
 
   import Teiserver.TeiserverTestLib,
@@ -11,9 +12,6 @@ defmodule Teiserver.SpringRawTest do
       start_spring_server: 1
     ]
 
-  alias Teiserver.Account.UserCacheLib
-  alias Teiserver.Account
-
   setup :start_spring_server
 
   setup(context) do
@@ -22,14 +20,14 @@ defmodule Teiserver.SpringRawTest do
   end
 
   test "ping", %{socket: socket} do
-    _ = _recv_raw(socket)
+    _welcome = _recv_raw(socket)
     _send_raw(socket, "#4 PING\n")
     reply = _recv_raw(socket)
     assert reply =~ "#4 PONG\n"
   end
 
   test "REGISTER", %{socket: socket} do
-    _ = _recv_raw(socket)
+    _welcome = _recv_raw(socket)
     existing = new_user()
     name = "TestUser_raw_reg"
     password = Account.spring_md5_password("password")
@@ -64,8 +62,7 @@ defmodule Teiserver.SpringRawTest do
     _send_raw(socket, "REGISTER #{name} #{password} raw_register_email@email.com\n")
     reply = _recv_raw(socket)
     assert reply =~ "REGISTRATIONACCEPTED\n"
-    user = UserCacheLib.get_user_by_name(name)
-    assert user != nil
+    assert %{name: ^name} = Account.get_user_by_name(name)
 
     # Now check the DB!
     db_users = Account.list_users(search: [name: name])
@@ -82,10 +79,10 @@ defmodule Teiserver.SpringRawTest do
     assert reply == "TASSERVER 0.38-33-ga5f3b28 * 8201 0\n"
 
     _send_raw(socket, "REGISTER #{username} #{password} #{username}@email.e\n")
-    _ = _recv_raw(socket)
-    user = UserCacheLib.get_user_by_name(username)
-    assert user != nil
-    Teiserver.CacheUser.verify_user(user)
+    _reply = _recv_raw(socket)
+    user = Account.get_user_by_name(username)
+    assert %{name: ^username} = user
+    Account.verify_user(user.id)
 
     # First try to login with a bad-case username
     _send_raw(
@@ -134,14 +131,14 @@ defmodule Teiserver.SpringRawTest do
            message: "Got: #{inspect(commands)}"
 
     _send_raw(socket, "EXIT\n")
-    _ = _recv_raw(socket)
+    _reply = _recv_raw(socket)
 
     # Is it actually killed?
     {:error, :closed} = :gen_tcp.recv(socket, 0, 1000)
   end
 
   test "RESETPASSWORDREQUEST", %{socket: socket} do
-    _ = _recv_raw(socket)
+    _welcome = _recv_raw(socket)
 
     # Send the wrong request
     _send_raw(
@@ -169,5 +166,42 @@ defmodule Teiserver.SpringRawTest do
 
     reply = _recv_until(socket)
     assert reply == "DENIED Flood protection - Please wait 20 seconds and try again\n"
+  end
+
+  test "login rate limit", %{socket: socket} do
+    user = new_user()
+
+    # Welcome message
+    _recv_raw(socket)
+
+    # Incorrect password
+    for _idx <- 1..5 do
+      _send_raw(
+        socket,
+        "LOGIN #{user.name} IncorrectPassword 0 * LuaLobby Chobby\t1993717506 0d04a635e200f308\tb sp\n"
+      )
+
+      # Clear the much shorter lived flood protection
+      Teiserver.cache_put(:teiserver_login_count, user.id, 0)
+    end
+
+    [_r1, _r2, _r3, _r4, _r5] = _recv_until(socket) |> String.split("\n", trim: true)
+    Teiserver.cache_put(:teiserver_login_count, user.id, 0)
+
+    # The rate limit should now be triggering
+    _send_raw(
+      socket,
+      "LOGIN #{user.name} IncorrectPassword 0 * LuaLobby Chobby\t1993717506 0d04a635e200f308\tb sp\n"
+    )
+
+    # Even with the correct password we should still have a rate limit
+    _send_raw(
+      socket,
+      "LOGIN #{user.name} X03MO1qnZdYdgyfeuILPmQ== 0 * LuaLobby Chobby\t1993717506 0d04a635e200f308\tb sp\n"
+    )
+
+    [invalid_pass, valid_pass] = _recv_until(socket) |> String.split("\n", trim: true)
+    assert invalid_pass == "DENIED Flood protection"
+    assert valid_pass == "DENIED Flood protection"
   end
 end

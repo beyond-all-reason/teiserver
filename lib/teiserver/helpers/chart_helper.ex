@@ -61,7 +61,7 @@ defmodule Teiserver.Helper.ChartHelper do
   </script>
   """
 
-  alias Teiserver.Helper.TimexHelper
+  alias Teiserver.Helper.DateHelper
 
   @doc """
   Takes a list of log-data and then outputs line-chart
@@ -166,12 +166,21 @@ defmodule Teiserver.Helper.ChartHelper do
   # Take our path(s) of data and turn them into a single combined path of data
   defp aggregate_data(data, %{aggregator: aggregator}) do
     data
-    |> Enum.map(&Tuple.to_list/1)
-    |> Enum.map(aggregator)
+    |> Enum.map(fn row ->
+      row
+      |> Tuple.to_list()
+      |> aggregator.()
+    end)
   end
 
   defp aggregate_data(data, _no_aggregator) do
-    aggregate_data(data, %{aggregator: &Enum.sum/1})
+    aggregate_data(data, %{
+      aggregator: fn values ->
+        values
+        |> Enum.reject(&is_nil/1)
+        |> Enum.sum()
+      end
+    })
   end
 
   # In case we want to do any post-processing (e.g rounding)
@@ -186,7 +195,7 @@ defmodule Teiserver.Helper.ChartHelper do
   def extract_keys(logs, :date, prepend_value) do
     result =
       logs
-      |> Enum.map(fn log -> log.date |> TimexHelper.date_to_str(format: :ymd) end)
+      |> Enum.map(fn log -> log.date |> DateHelper.date_to_str(format: :ymd) end)
 
     if prepend_value do
       [prepend_value | result]

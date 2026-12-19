@@ -1,8 +1,9 @@
 defmodule Teiserver.Telemetry.ExportComplexMatchEventsTask do
   @moduledoc false
-  alias Teiserver.Telemetry.ComplexMatchEvent
-  alias Teiserver.Helper.{DatePresets}
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Helper.DatePresets
   alias Teiserver.Repo
+  alias Teiserver.Telemetry.ComplexMatchEvent
   import Ecto.Query, warn: false
   import Teiserver.Helper.QueryHelpers
 
@@ -10,15 +11,15 @@ defmodule Teiserver.Telemetry.ExportComplexMatchEventsTask do
   def perform(%{"event_types" => event_types, "timeframe" => timeframe}) do
     {start_date, end_date} = DatePresets.parse(timeframe, "", "")
 
-    start_date = Timex.to_datetime(start_date)
-    end_date = Timex.to_datetime(end_date)
+    start_date = DateHelper.to_datetime(start_date)
+    end_date = DateHelper.to_datetime(end_date)
 
     %{
       "complex_match_events" => query_client(event_types, start_date, end_date)
     }
   end
 
-  def perform(_) do
+  def perform(_args) do
     %{}
   end
 
@@ -32,6 +33,7 @@ defmodule Teiserver.Telemetry.ExportComplexMatchEventsTask do
         select: [
           users.name,
           event_types.name,
+          complex_match_events.match_id,
           complex_match_events.timestamp,
           complex_match_events.value
         ]
@@ -41,10 +43,11 @@ defmodule Teiserver.Telemetry.ExportComplexMatchEventsTask do
     {:ok, result} =
       Repo.transaction(fn ->
         stream
-        |> Enum.map(fn [name, event_type, timestamp, value] ->
+        |> Enum.map(fn [name, event_type, match_id, timestamp, value] ->
           %{
             name: name,
             event: event_type,
+            match_id: match_id,
             timestamp: timestamp,
             value: value
           }

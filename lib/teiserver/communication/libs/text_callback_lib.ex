@@ -1,8 +1,13 @@
 defmodule Teiserver.Communication.TextCallbackLib do
   @moduledoc false
+
+  alias Teiserver.Bridge.CommandLib
+  alias Teiserver.Communication
+  alias Teiserver.Communication.TextCallback
   use TeiserverWeb, :library
-  alias Teiserver.{Communication}
-  alias Teiserver.Communication.{TextCallback}
+  require Logger
+
+  @minimum_repeat_time 60
 
   # Functions
   @spec icon :: String.t()
@@ -42,8 +47,8 @@ defmodule Teiserver.Communication.TextCallbackLib do
   end
 
   @spec _search(Ecto.Query.t(), atom, any()) :: Ecto.Query.t()
-  def _search(query, _, ""), do: query
-  def _search(query, _, nil), do: query
+  def _search(query, _key, ""), do: query
+  def _search(query, _key, nil), do: query
 
   def _search(query, :id, id) do
     from text_callbacks in query,
@@ -65,6 +70,11 @@ defmodule Teiserver.Communication.TextCallbackLib do
 
     from text_callbacks in query,
       where: ilike(text_callbacks.name, ^ref_like)
+  end
+
+  def _search(query, :category, category) do
+    from text_callbacks in query,
+      where: text_callbacks.category == ^category
   end
 
   @spec order_by(Ecto.Query.t(), String.t() | nil) :: Ecto.Query.t()
@@ -98,67 +108,41 @@ defmodule Teiserver.Communication.TextCallbackLib do
     query
   end
 
-  # def _preload_things(query) do
-  #   from text_callbacks in query,
-  #     left_join: things in assoc(text_callbacks, :things),
-  #     preload: [things: things]
-  # end
-
-  @spec build_text_callback_cache() :: :ok
-  def build_text_callback_cache do
-    Communication.list_text_callbacks(limit: :infinity)
-    |> Enum.each(fn text_callback ->
-      Teiserver.store_put(:text_callback_store, text_callback.id, text_callback)
-
-      text_callback.triggers
-      |> Enum.each(fn trigger_text ->
-        Teiserver.store_put(:text_callback_trigger_lookup, trigger_text, text_callback.id)
-      end)
-    end)
-  end
-
   @spec update_text_callback_cache({:ok, TextCallback.t()} | {:error, Ecto.Changeset.t()}) ::
           {:ok, TextCallback.t()} | {:error, Ecto.Changeset.t()}
-  def update_text_callback_cache({:ok, text_callback} = args) do
-    Teiserver.store_put(:text_callback_store, text_callback.id, text_callback)
-    Teiserver.Bridge.CommandLib.re_cache_discord_command("textcb")
-
-    text_callback.triggers
-    |> Enum.each(fn trigger_text ->
-      Teiserver.store_put(:text_callback_trigger_lookup, trigger_text, text_callback.id)
-    end)
+  def update_text_callback_cache({:ok, _text_callback} = args) do
+    CommandLib.re_cache_discord_command("text")
+    refresh_discord_text_command()
 
     args
   end
 
   def update_text_callback_cache(args), do: args
 
-  @spec lookup_text_callback_from_trigger(String.t()) :: TextCallback.t() | nil
-  def lookup_text_callback_from_trigger(trigger) do
-    trigger =
-      trigger
-      |> String.trim()
-      |> String.downcase()
+  @spec delete_text_callback_cache({:ok, TextCallback.t()} | {:error, Ecto.Changeset.t()}) ::
+          {:ok, TextCallback.t()} | {:error, Ecto.Changeset.t()}
+  def delete_text_callback_cache({:ok, _text_callback} = args) do
+    refresh_discord_text_command()
 
-    case Teiserver.store_get(:text_callback_trigger_lookup, trigger) do
-      nil ->
-        nil
+    args
+  end
 
-      id ->
-        case Teiserver.store_get(:text_callback_store, id) do
-          nil -> nil
-          text_callback -> text_callback
-        end
+  def delete_text_callback_cache(args), do: args
+
+  defp refresh_discord_text_command do
+    if Communication.use_discord?() do
+      CommandLib.register_discord_commands()
     end
   end
 
   @spec can_trigger_callback?(non_neg_integer() | TextCallback.t(), non_neg_integer()) ::
           TextCallback.t() | nil
-  def can_trigger_callback?(nil, _), do: false
-  def can_trigger_callback?(_, nil), do: false
+  def can_trigger_callback?(nil, _channel_id), do: false
+  def can_trigger_callback?(_tc_id, nil), do: false
 
-  def can_trigger_callback?(tc_id, channel_id) when is_integer(tc_id) do
-    text_callback = Communication.get_text_callback(tc_id)
+  def can_trigger_callback?(tc_name_or_id, channel_id)
+      when is_binary(tc_name_or_id) or is_integer(tc_name_or_id) do
+    text_callback = Communication.get_text_callback(tc_name_or_id)
     can_trigger_callback?(text_callback, channel_id)
   end
 
@@ -169,13 +153,7 @@ defmodule Teiserver.Communication.TextCallbackLib do
 
     now = System.system_time(:second)
 
-    minimum_repeat_time =
-      text_callback
-      |> Map.get(:rules, %{})
-      |> Map.get(:minimum_repeat_time, 60)
-
-    # And now the result
-    now - last_triggered_time > minimum_repeat_time
+    now - last_triggered_time > @minimum_repeat_time
   end
 
   @spec set_last_triggered_time(TextCallback.t(), non_neg_integer()) :: any

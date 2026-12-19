@@ -1,14 +1,17 @@
 defmodule TeiserverWeb.Admin.MatchController do
-  use TeiserverWeb, :controller
+  alias Teiserver.Account
+  alias Teiserver.Account.User
+  alias Teiserver.Battle
 
-  alias Teiserver.{Battle, Account}
+  use TeiserverWeb, :controller
 
   require Logger
 
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Staff.MatchAdmin,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(AssignPlug,
     site_menu_active: "teiserver_user",
@@ -17,14 +20,14 @@ defmodule TeiserverWeb.Admin.MatchController do
 
   plug TeiserverWeb.Plugs.PaginationParams
 
-  plug :add_breadcrumb, name: "Admin", url: "/teiserver/admin"
+  plug :add_breadcrumb, name: "Admin", url: "/admin"
   plug :add_breadcrumb, name: "Matches", url: "/teiserver/admin/matches"
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def index(conn, params) do
     username = Map.get(params, "account_user", "") |> String.trim()
 
-    page = params["page"] - 1
+    page = params["page"]
     limit = params["limit"]
 
     search_criteria =
@@ -72,7 +75,7 @@ defmodule TeiserverWeb.Admin.MatchController do
 
   @spec user_show(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def user_show(conn, %{"user_id" => userid} = params) do
-    page = params["page"] - 1
+    page = params["page"]
     limit = params["limit"]
 
     search_params = [user_id: userid]
@@ -92,7 +95,7 @@ defmodule TeiserverWeb.Admin.MatchController do
 
     total_pages = div(total_count - 1, limit) + 1
 
-    user = Account.get_user_by_id(userid)
+    %User{} = user = Account.get_user_by_id(userid)
 
     conn
     |> assign(:user, user)

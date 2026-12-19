@@ -1,6 +1,6 @@
 defmodule Teiserver.Matchmaking.QueueSyncTest do
-  use Teiserver.DataCase
   alias Teiserver.Matchmaking
+  use Teiserver.DataCase
 
   @moduletag :tachyon
 
@@ -9,7 +9,7 @@ defmodule Teiserver.Matchmaking.QueueSyncTest do
   end
 
   test "list default queues" do
-    queues = Matchmaking.list_queues() |> Enum.map(fn {id, _} -> id end) |> MapSet.new()
-    assert queues == MapSet.new(["1v1", "2v2"])
+    queues = Matchmaking.list_queues() |> Enum.map(fn {id, _pid} -> id end) |> MapSet.new()
+    assert queues == MapSet.new(["1v1", "2v2", "3v3", "4v4", "5v5"])
   end
 end

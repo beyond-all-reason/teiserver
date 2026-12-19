@@ -1,6 +1,9 @@
 defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
-  use Oban.Worker, queue: :teiserver
+  @moduledoc false
+  alias Teiserver.Helper.DateHelper
   alias Teiserver.Logging
+  alias Teiserver.Logging.Tasks.PersistMatchMonthTask
+  use Oban.Worker, queue: :teiserver
   import Ecto.Query, warn: false
 
   @sections ~w(bots duel ffa raptors scavengers team small_team large_team totals)
@@ -26,7 +29,7 @@ defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
-  def perform(_) do
+  def perform(_job) do
     log =
       case Logging.get_last_match_month_log() do
         nil ->
@@ -39,7 +42,7 @@ defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
 
     if log != nil do
       %{}
-      |> Teiserver.Logging.Tasks.PersistMatchMonthTask.new()
+      |> PersistMatchMonthTask.new()
       |> Oban.insert()
     end
 
@@ -48,7 +51,7 @@ defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
 
   # For when there are no existing logs
   # we need to ensure the earliest log is from last month, not this month
-  defp perform_first_time() do
+  defp perform_first_time do
     first_logs =
       Logging.list_match_day_logs(
         order: "Oldest first",
@@ -57,14 +60,14 @@ defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
 
     case first_logs do
       [log] ->
-        today = Timex.today()
+        today = Date.utc_today()
 
         if log.date.year < today.year or log.date.month < today.month do
           logs =
             Logging.list_match_day_logs(
               search: [
-                start_date: Timex.beginning_of_month(log.date),
-                end_date: Timex.end_of_month(log.date)
+                start_date: DateHelper.beginning_of_month(log.date),
+                end_date: Date.end_of_month(log.date)
               ]
             )
 
@@ -77,23 +80,23 @@ defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
           })
         end
 
-      _ ->
+      _empty ->
         nil
     end
   end
 
   # For when we have an existing log
   defp perform_standard(year, month) do
-    today = Timex.today()
+    today = Date.utc_today()
 
     if year < today.year or month < today.month do
-      now = Timex.Date.new!(year, month, 1)
+      now = Date.new!(year, month, 1)
 
       logs =
         Logging.list_match_day_logs(
           search: [
-            start_date: Timex.beginning_of_month(now),
-            end_date: Timex.end_of_month(now)
+            start_date: DateHelper.beginning_of_month(now),
+            end_date: Date.end_of_month(now)
           ]
         )
 
@@ -119,12 +122,12 @@ defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
   end
 
   @spec month_so_far() :: map()
-  def month_so_far() do
-    now = Timex.now()
+  def month_so_far do
+    now = DateTime.utc_now()
 
     Logging.list_match_day_logs(
       search: [
-        start_date: Timex.beginning_of_month(now)
+        start_date: DateHelper.beginning_of_month(now)
       ]
     )
     |> Enum.reduce(@empty_result, fn log, acc ->
@@ -155,10 +158,10 @@ defmodule Teiserver.Logging.Tasks.PersistMatchMonthTask do
         weighted_count:
           existing.aggregate.weighted_count + (data["aggregate"]["weighted_count"] || 0)
       },
-      duration: sum_maps(existing.duration, data["duration"] || 0),
-      maps: sum_maps(existing.maps, data["maps"] || 0),
-      matches_per_hour: sum_maps(existing.matches_per_hour, data["matches_per_hour"] || 0),
-      team_sizes: sum_maps(existing.team_sizes, data["team_sizes"] || 0)
+      duration: sum_maps(existing.duration, data["duration"] || %{}),
+      maps: sum_maps(existing.maps, data["maps"] || %{}),
+      matches_per_hour: sum_maps(existing.matches_per_hour, data["matches_per_hour"] || %{}),
+      team_sizes: sum_maps(existing.team_sizes, data["team_sizes"] || %{})
     }
   end
 

@@ -13,33 +13,19 @@
   }
 </script>
 
-{render(
-  TeiserverWeb.Admin.GeneralView,
-  "sub_menu.html",
-  Map.merge(assigns, %{active: "matches"})
-)}
-
 <div class="row section-menu">
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(
-          TeiserverWeb.Admin.MatchView,
-          "section_menu.html",
-          Map.merge(assigns, %{
-            show_search: false,
-            active:
-              cond do
-                @conn.params["search"] != nil -> "advanced_search"
-                # @filter != nil -> @filter
-                true -> "list"
-              end
-          })
-        )}
+        <TeiserverWeb.Components.Admin.MatchComponents.section_menu
+          active="index"
+          colour={bsname}
+          current_user={@current_user}
+        />
 
         <div class="float-end">
           <a
-            href={Routes.ts_admin_lobby_path(@conn, :server_chat, @uuid)}
+            href={~p"/teiserver/admin/lobbies/#{@uuid}/server_chat"}
             class={"btn btn-outline-#{bsname}"}
           >
             <i class="fa-fw fa-solid fa-server"></i> &nbsp;
@@ -82,7 +68,7 @@
                 <td>{match.team_size}</td>
 
                 <td>
-                  {if match.finished, do: Timex.diff(match.finished, match.started, :minute)}
+                  {if match.finished, do: DateTime.diff(match.finished, match.started, :minute)}
                 </td>
                 <td>{date_to_str(match.finished, format: :ymd_hms)}</td>
 

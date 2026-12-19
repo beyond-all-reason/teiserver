@@ -9,6 +9,27 @@ defmodule Teiserver.Helper.NumberHelper do
   def int_parse(l) when is_list(l), do: Enum.map(l, &int_parse/1)
   def int_parse(s), do: String.trim(s) |> String.to_integer()
 
+  @spec strict_int_parse(s :: binary()) :: {:ok, integer()} | {:error, :invalid_integer}
+  def strict_int_parse(s) when not is_binary(s), do: {:error, :invalid_integer}
+
+  def strict_int_parse(s) do
+    case Integer.parse(s) do
+      {res, ""} -> {:ok, res}
+      _other -> {:error, :invalid_integer}
+    end
+  end
+
+  @doc """
+  Allows us to parse a string as an integer but empty strings and nil
+  values will result in an error.
+
+  The intended purpose is to allow a common key to be used in caches
+  where a string representation of the id may be passed in (e.g. by web)
+  """
+  @spec int_parse!(String.t() | number()) :: Integer.t()
+  def int_parse!(i) when is_number(i), do: round(i)
+  def int_parse!(s), do: String.trim(s) |> String.to_integer()
+
   @spec float_parse(String.t() | nil | number() | List.t()) :: Float.t() | List.t()
   def float_parse(""), do: 0.0
   def float_parse(nil), do: 0.0
@@ -52,7 +73,7 @@ defmodule Teiserver.Helper.NumberHelper do
   def c_round(v), do: round(v)
 
   @spec c_round(nil | number | Decimal.t(), non_neg_integer()) :: integer | float()
-  def c_round(nil, _), do: 0
+  def c_round(nil, _decimal_places), do: 0
 
   def c_round(v, decimal_places) when Decimal.is_decimal(v) do
     round(Decimal.to_float(v), decimal_places)

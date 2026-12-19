@@ -18,34 +18,17 @@
       end %>
 
     <%= if light_mode do %>
-      <link
-        phx-track-static
-        rel="stylesheet"
-        href={Routes.static_path(@conn, "/assets/mdb_light.css")}
-      />
+      <link phx-track-static rel="stylesheet" href={~p"/assets/mdb_light.css"} />
     <% else %>
-      <link
-        phx-track-static
-        rel="stylesheet"
-        href={Routes.static_path(@conn, "/assets/mdb_dark.css")}
-      />
+      <link phx-track-static rel="stylesheet" href={~p"/assets/mdb_dark.css"} />
     <% end %>
-    <link
-      phx-track-static
-      rel="stylesheet"
-      href={Routes.static_path(@conn, "/css/fontawesome.css")}
-    />
+    <link phx-track-static rel="stylesheet" href={~p"/css/fontawesome.css"} />
 
     <script>
       window.userToken = "<%= assigns[:user_token] %>";
     </script>
 
-    <script
-      defer
-      phx-track-static
-      type="text/javascript"
-      src={Routes.static_path(@conn, "/assets/app.js")}
-    >
+    <script defer phx-track-static type="text/javascript" src={~p"/assets/app.js"}>
     </script>
   </head>
 
@@ -61,11 +44,11 @@
                 </a>
 
                 <h4 style="padding-bottom: 10px;">Internal server error</h4>
-                This means something has gone wrong which the application did not anticipate. I'm very sorry this has happened, it's already been logged behind the scenes and I will endeavour to fix it as soon as posssible.
+                This means something has gone wrong which the application did not anticipate. I'm very sorry this has happened, it's already been logged behind the scenes and I will endeavour to fix it as soon as possible.
                 <br /><br />
 
                 <%= if assigns[:current_user] do %>
-                  <%= if allow?(assigns[:current_user], "debug") or allow?(assigns[:current_user], "admin.dev.developer") do %>
+                  <%= if allow?(assigns[:current_user], "debug") or allow?(assigns[:current_user], "Server") do %>
                     <h4>Debug traceback info</h4>
                     <textarea rows="40" class="form-control" style="font-family: monospace;">Reason: <%= @error.reason |> Kernel.inspect |> String.replace("\\n", "\n") %>
 ------

@@ -42,13 +42,18 @@ defmodule Teiserver.Protocols.Spring do
   # b6..b9 = ally team no. (from 0 to 15. b6 is LSB, b9 is MSB)
   # b10 = mode (0 = spectator, 1 = normal player)
   # b11..b17 = handicap (7-bit number. Must be in range 0..100).
-  # Note: Only host can change handicap values of the players in the battle (with HANDICAP command). These 7 bits are
-  #       always ignored in this command. They can only be changed using HANDICAP command.
-  # b18..b21 = reserved for future use (with pre 0.71 versions these bits were used for team colour index)
-  #            Experimental: Use these for team no. extension (16->256)
+  # Note: Only host can change handicap values of the players
+  # in the battle (with HANDICAP command). These 7 bits are
+  # always ignored in this command. They can only be changed
+  # using HANDICAP command.
+  # b18..b21 = Used for team no. extension (16->256)
+  #            Currently supported by LP_LargeTeamNb SPADS plugin
+  #            alternatively battleStatus:teams-8bit should be sent as protocol extension message
   # b22..b23 = sync status (0 = unknown, 1 = synced, 2 = unsynced)
   # b24..b27 = side (e.g.: arm, core, tll, ... Side index can be between 0 and 15, inclusive)
-  # b28..b31 = undefined (reserved for future use) Experimental: Use these for ally team no. extension (16->256)
+  # b28..b31 = Used for ally team no. extension (16->256)
+  #            Currently supported by LP_LargeTeamNb SPADS plugin
+  #            alternatively battleStatus:teams-8bit should be sent as protocol extension message
   @spec parse_battle_status(String.t()) :: map()
   def parse_battle_status(status) do
     status_bits =
@@ -57,7 +62,7 @@ defmodule Teiserver.Protocols.Spring do
 
     [
       # Undefined
-      _,
+      _reserved,
       ready,
       # team number
       t1,
@@ -78,7 +83,7 @@ defmodule Teiserver.Protocols.Spring do
       h5,
       h6,
       h7,
-      # Experimental extension for team no. > 16
+      # Extension for team no. > 16
       t5,
       t6,
       t7,
@@ -89,7 +94,7 @@ defmodule Teiserver.Protocols.Spring do
       side2,
       side3,
       side4,
-      # Experimental extension for ally team no. > 16
+      # Extension for ally team no. > 16
       a5,
       a6,
       a7,
@@ -207,6 +212,8 @@ defmodule Teiserver.Protocols.Spring do
   @doc """
   Takes zipped and base64'd data and tries to extract it
   """
+  def read_compressed_base64(nil), do: {:error, "base64 decode error"}
+
   def read_compressed_base64(raw_string) do
     case Base.url_decode64(raw_string) do
       {:ok, compressed_contents} ->
@@ -214,24 +221,21 @@ defmodule Teiserver.Protocols.Spring do
           {:ok, contents} ->
             {:ok, contents}
 
-          {:error, _} ->
+          {:error, _reason} ->
             {:error, "unzip decode error"}
         end
 
-      _ ->
+      _error ->
         {:error, "base64 decode error"}
     end
   end
 
   def unzip(data) do
-    # credo:disable-for-next-line Credo.Check.Readability.PreferImplicitTry
-    try do
-      result = :zlib.uncompress(data)
-      {:ok, result}
-    rescue
-      _ ->
-        {:error, :unzip_decompress}
-    end
+    result = :zlib.uncompress(data)
+    {:ok, result}
+  rescue
+    _error ->
+      {:error, :unzip_decompress}
   end
 
   @spec decode_value(String.t()) :: {:ok, any} | {:error, String.t()}
@@ -246,7 +250,7 @@ defmodule Teiserver.Protocols.Spring do
             {:error, "Json decode error at position #{position}"}
         end
 
-      _ ->
+      _error ->
         {:error, "Base64 decode error"}
     end
   end

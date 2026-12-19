@@ -1,8 +1,9 @@
 defmodule TeiserverWeb.Logging.ServerLogController do
-  use TeiserverWeb, :controller
+  alias Teiserver.Helper.ChartHelper
+  alias Teiserver.Helper.DateHelper
   alias Teiserver.Logging
-  alias Teiserver.Helper.{TimexHelper, ChartHelper}
-  alias Teiserver.Logging.{GraphMinuteLogsTask}
+  alias Teiserver.Logging.GraphMinuteLogsTask
+  use TeiserverWeb, :controller
   import Teiserver.Helper.NumberHelper, only: [int_parse: 1]
 
   plug(AssignPlug,
@@ -11,9 +12,10 @@ defmodule TeiserverWeb.Logging.ServerLogController do
   )
 
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Staff.Moderator,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(:add_breadcrumb, name: "Logging", url: "/logging")
   plug(:add_breadcrumb, name: "Server", url: "/logging/server")
@@ -339,15 +341,16 @@ defmodule TeiserverWeb.Logging.ServerLogController do
     |> assign(:logs, logs)
     |> assign(:filter, filter)
     |> assign(:unit, unit)
+    |> assign(:raw_data, data_as_raw_csv(logs))
     |> add_breadcrumb(name: "List #{unit}", url: conn.request_path)
     |> render("metric_list.html")
   end
 
   @spec metric_show(Plug.Conn.t(), map) :: Plug.Conn.t()
   def metric_show(conn, %{"unit" => unit, "date" => date_str}) do
-    date = TimexHelper.parse_ymd(date_str)
+    date = DateHelper.parse_ymd(date_str)
 
-    if date |> Timex.to_date() == Timex.today() do
+    if date == Date.utc_today() do
       conn
       |> redirect(to: ~p"/logging/server/show/#{unit}/today")
     else
@@ -384,7 +387,7 @@ defmodule TeiserverWeb.Logging.ServerLogController do
       end
 
     conn
-    |> assign(:date, Timex.today())
+    |> assign(:date, Date.utc_today())
     |> assign(:data, data)
     |> assign(:unit, unit)
     |> assign(:today, true)
@@ -530,5 +533,37 @@ defmodule TeiserverWeb.Logging.ServerLogController do
     |> assign(:axis_key, axis_key)
     |> add_breadcrumb(name: "Load", url: conn.request_path)
     |> render("user_cost_graph.html")
+  end
+
+  defp data_as_raw_csv(rows) do
+    headings = [
+      "Date",
+      "Unique users",
+      "Peak users",
+      "Active time (hours)",
+      "Registrations"
+    ]
+
+    data =
+      rows
+      |> Enum.map(fn %{data: data} = row ->
+        total_minutes =
+          Enum.sum([
+            data["aggregates"]["minutes"]["player"],
+            data["aggregates"]["minutes"]["lobby"],
+            data["aggregates"]["minutes"]["spectator"]
+          ])
+
+        [
+          Calendar.strftime(row.date, "%Y-%m-%d"),
+          data["aggregates"]["stats"]["unique_users"],
+          data["aggregates"]["stats"]["peak_user_counts"]["total"],
+          round(total_minutes / 60),
+          data["aggregates"]["stats"]["accounts_created"]
+        ]
+      end)
+
+    CSV.encode([headings] ++ data)
+    |> Enum.to_list()
   end
 end

@@ -3,24 +3,20 @@ defmodule Teiserver.TachyonLobby.System do
   All the processes and supervisors to support lobbies (creation and listing)
   """
 
-  use Supervisor
-
   alias Teiserver.TachyonLobby
+
+  use Supervisor
 
   def start_link(init_arg) do
     Supervisor.start_link(__MODULE__, init_arg, name: __MODULE__)
   end
 
-  @impl true
-  def init(_) do
+  @impl Supervisor
+  def init(_arg) do
     children = [
       TachyonLobby.Registry,
       TachyonLobby.Supervisor,
-      TachyonLobby.List,
-      Supervisor.child_spec(
-        {Teiserver.Tachyon.SyncTask, %{mfa: [Teiserver.TachyonLobby, :restore_lobbies, []]}},
-        id: RestoreLobbyTask
-      )
+      TachyonLobby.ListMonitor
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

@@ -1,6 +1,10 @@
 defmodule TeiserverWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :teiserver
 
+  if Application.compile_env(:teiserver, [Teiserver.Repo, :use_sql_sandbox?], false) do
+    plug Phoenix.Ecto.SQL.Sandbox
+  end
+
   @session_options [
     store: :cookie,
     key: "_teiserver_key",
@@ -9,7 +13,16 @@ defmodule TeiserverWeb.Endpoint do
     max_age: 1_814_400
   ]
 
-  socket("/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]])
+  socket("/live", Phoenix.LiveView.Socket,
+    websocket: [
+      connect_info: [
+        :peer_data,
+        :x_headers,
+        :user_agent,
+        session: @session_options
+      ]
+    ]
+  )
 
   # log: :debug reduces verbosity to avoid logging sensitive connection params
   socket("/socket", TeiserverWeb.UserSocket,
@@ -24,8 +37,9 @@ defmodule TeiserverWeb.Endpoint do
   plug(Plug.Static,
     at: "/",
     from: :teiserver,
-    gzip: true,
-    only: TeiserverWeb.static_paths()
+    gzip: not code_reloading?,
+    only: TeiserverWeb.static_paths(),
+    raise_on_missing_only: code_reloading?
   )
 
   # Code reloading can be explicitly enabled under the
@@ -43,6 +57,7 @@ defmodule TeiserverWeb.Endpoint do
   )
 
   plug(Plug.RequestId)
+  plug(TeiserverWeb.Plugs.RealIpPlug)
   plug(Plug.Telemetry, event_prefix: [:phoenix, :endpoint])
 
   plug(Plug.Parsers,

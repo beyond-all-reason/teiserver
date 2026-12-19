@@ -1,18 +1,21 @@
 defmodule TeiserverWeb.Admin.ChatLive.Index do
+  alias Teiserver.Account
+  alias Teiserver.Chat
+  alias Teiserver.Chat.SpringLobbyMessageLib
+  alias Teiserver.Coordinator
   use TeiserverWeb, :live_view
-  alias Teiserver.{Account, Coordinator, Chat}
 
-  @impl true
+  @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
     case allow?(socket.assigns[:current_user], "Reviewer") do
       true ->
         socket =
           socket
           |> assign(:site_menu_active, "chat")
-          |> assign(:view_colour, Teiserver.Chat.LobbyMessageLib.colours())
+          |> assign(:view_colour, SpringLobbyMessageLib.colours())
           |> assign(:messages, [])
           |> assign(:usernames, %{})
-          |> add_breadcrumb(name: "Admin", url: "/teiserver/admin")
+          |> add_breadcrumb(name: "Admin", url: "/admin")
           |> add_breadcrumb(name: "Chat", url: "/admin/chat")
           |> default_filters()
           |> assign(:searching, false)
@@ -28,11 +31,11 @@ defmodule TeiserverWeb.Admin.ChatLive.Index do
     end
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_params(params, _url, %{assigns: %{filters: filters}} = socket) do
     filters =
       if params["userid"] do
-        user = Account.get_user_by_id(params["userid"])
+        user = Account.get_user_by_id!(params["userid"])
 
         Map.merge(filters, %{
           "username" => user.name,
@@ -49,13 +52,13 @@ defmodule TeiserverWeb.Admin.ChatLive.Index do
      |> get_messages()}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_info(:do_get_messages, socket) do
     socket = get_messages(socket)
     {:noreply, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_event("filter-update", event, %{assigns: %{filters: filters}} = socket) do
     [key] = event["_target"]
     value = event[key]
@@ -75,7 +78,7 @@ defmodule TeiserverWeb.Admin.ChatLive.Index do
 
           Map.put(new_filters, "userids", userids)
 
-        _ ->
+        _other ->
           new_filters
       end
 
@@ -105,7 +108,10 @@ defmodule TeiserverWeb.Admin.ChatLive.Index do
       "timeframe" => "24 hours",
       "mode" => "Lobby",
       "term" => "",
+      "case-sensitive" => "false",
+      "whole-word" => "false",
       "username" => "",
+      "user-raw-filter" => "",
       "order" => "Newest first",
       "message-format" => "Table"
     })
@@ -121,10 +127,10 @@ defmodule TeiserverWeb.Admin.ChatLive.Index do
 
     inserted_after =
       case filters["timeframe"] do
-        "24 hours" -> Timex.now() |> Timex.shift(hours: -24)
-        "2 days" -> Timex.now() |> Timex.shift(days: -2)
-        "7 days" -> Timex.now() |> Timex.shift(days: -7)
-        _ -> nil
+        "24 hours" -> DateTime.shift(DateTime.utc_now(), hour: -24)
+        "2 days" -> DateTime.shift(DateTime.utc_now(), day: -2)
+        "7 days" -> DateTime.shift(DateTime.utc_now(), day: -7)
+        _other -> nil
       end
 
     excluded_ids =
@@ -136,18 +142,23 @@ defmodule TeiserverWeb.Admin.ChatLive.Index do
         ]
       end
 
+    term =
+      {filters["term"],
+       case_sensitive: filters["case-sensitive"] == "true",
+       whole_word: filters["whole-word"] == "true"}
+
     messages =
       case mode do
         nil ->
           []
 
         "Lobby" ->
-          Chat.list_lobby_messages(
+          Chat.list_spring_lobby_messages(
             search: [
               user_id_in: filters["userids"],
               user_id_not_in: excluded_ids,
               inserted_after: inserted_after,
-              term: filters["term"]
+              term: term
             ],
             limit: 100,
             order_by: filters["order"]
@@ -159,28 +170,33 @@ defmodule TeiserverWeb.Admin.ChatLive.Index do
               user_id_in: filters["userids"],
               user_id_not_in: excluded_ids,
               inserted_after: inserted_after,
-              term: filters["term"]
+              term: term
             ],
             limit: 100,
             order_by: filters["order"]
           )
 
-        "Party" ->
-          Chat.list_party_messages(
+        "Direct" ->
+          Chat.list_spring_direct_messages(
             search: [
-              user_id_in: filters["userids"],
-              user_id_not_in: excluded_ids,
+              member_id_in: filters["userids"],
               inserted_after: inserted_after,
-              term: filters["term"]
+              term: term
             ],
             limit: 100,
+            preload: [:users],
             order_by: filters["order"]
           )
       end
 
     extra_usernames =
       messages
-      |> Enum.map(fn m -> m.user_id end)
+      |> Enum.flat_map(fn m ->
+        case mode do
+          "Direct" -> [m.from_id, m.to_id]
+          _non_direct -> [m.user_id]
+        end
+      end)
       |> Enum.reject(fn userid ->
         Map.has_key?(socket.assigns.usernames, userid)
       end)

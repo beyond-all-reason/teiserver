@@ -1,11 +1,13 @@
 defmodule Teiserver.Account.TOTPLib do
+  @moduledoc false
+  alias Teiserver.Account.TOTP
+  alias Teiserver.Account.User
+
   use TeiserverWeb, :library
-  alias Teiserver.Account.{User, TOTP}
-  alias Teiserver.Data.Types, as: T
 
   @allowed_invalid_attempts 5
 
-  @spec get_user_totp(T.userid()) :: {:inactive, nil} | {:active, TOTP.t()}
+  @spec get_user_totp(User.id()) :: {:inactive, nil} | {:active, TOTP.t()}
   defp get_user_totp(user_id) do
     case Repo.get_by(TOTP, user_id: user_id) do
       nil ->
@@ -16,13 +18,13 @@ defmodule Teiserver.Account.TOTPLib do
     end
   end
 
-  @spec get_user_totp_status(T.userid() | TOTP.t()) :: :active | :inactive
+  @spec get_user_totp_status(User.id() | TOTP.t()) :: :active | :inactive
   def get_user_totp_status(user_id) do
     {status, _totp} = get_user_totp(user_id)
     status
   end
 
-  @spec get_account_locked(T.userid()) :: boolean()
+  @spec get_account_locked(User.id()) :: boolean()
   def get_account_locked(user_id) do
     {_status, totp} = get_user_totp(user_id)
 
@@ -38,7 +40,7 @@ defmodule Teiserver.Account.TOTPLib do
     end
   end
 
-  @spec get_or_generate_secret(T.userid()) :: {:new | :existing, binary()}
+  @spec get_or_generate_secret(User.id()) :: {:new | :existing, binary()}
   def get_or_generate_secret(user_id) do
     case get_user_totp(user_id) do
       {:inactive, nil} ->
@@ -49,7 +51,7 @@ defmodule Teiserver.Account.TOTPLib do
     end
   end
 
-  @spec get_user_secret(T.userid()) :: :inactive | binary() | nil
+  @spec get_user_secret(User.id()) :: :inactive | binary() | nil
   def get_user_secret(user_id) do
     case get_user_totp(user_id) do
       {:inactive, nil} ->
@@ -60,7 +62,7 @@ defmodule Teiserver.Account.TOTPLib do
     end
   end
 
-  @spec get_last_used(T.userid()) :: :inactive | DateTime.t()
+  @spec get_last_used(User.id()) :: :inactive | DateTime.t()
   def get_last_used(user_id) do
     case get_user_totp(user_id) do
       {:inactive, nil} ->
@@ -71,7 +73,7 @@ defmodule Teiserver.Account.TOTPLib do
     end
   end
 
-  @spec set_totp(TOTP.t() | T.userid() | nil, map()) ::
+  @spec set_totp(TOTP.t() | User.id() | nil, map()) ::
           {:ok, TOTP.t()} | {:error, Ecto.Changeset.t()}
   defp set_totp(nil, _attrs) do
     changeset = TOTP.changeset(%TOTP{}, %{})
@@ -95,17 +97,19 @@ defmodule Teiserver.Account.TOTPLib do
     end
   end
 
-  @spec set_secret(T.userid(), binary()) :: {:ok, TOTP.t()} | {:error, Ecto.Changeset.t()}
+  @spec set_secret(User.id(), binary()) :: {:ok, TOTP.t()} | {:error, Ecto.Changeset.t()}
   def set_secret(user_id, secret) do
-    set_totp(user_id, %{user_id: user_id, secret: secret})
+    result = set_totp(user_id, %{user_id: user_id, secret: secret})
+    Teiserver.cache_delete(:user_mfa_active, user_id)
+    result
   end
 
-  @spec set_last_used(T.userid(), DateTime.t()) ::
+  @spec set_last_used(User.id(), DateTime.t()) ::
           {:ok, TOTP.t()} | {:error, Ecto.Changeset.t()} | {:inactive, User.t()}
   def set_last_used(user_id, last_used) do
     if get_user_totp_status(user_id) == :active do
       case set_totp(user_id, %{user_id: user_id, last_used: last_used}) do
-        {:ok, _} ->
+        {:ok, _totp} ->
           :ok
 
         {:error, changeset} ->
@@ -116,19 +120,20 @@ defmodule Teiserver.Account.TOTPLib do
     end
   end
 
-  @spec disable_totp(T.userid()) :: :ok | :error
+  @spec disable_totp(User.id()) :: :ok | :error
   def disable_totp(user_id) do
     case get_user_totp(user_id) do
       {:active, totp} ->
         case Repo.delete(totp) do
-          {:ok, _} ->
+          {:ok, _totp} ->
+            Teiserver.cache_delete(:user_mfa_active, user_id)
             :ok
 
           {:error, changeset} ->
             {:error, changeset}
         end
 
-      {:inactive, _} ->
+      {:inactive, _user} ->
         :ok
     end
   end
@@ -179,21 +184,21 @@ defmodule Teiserver.Account.TOTPLib do
   @spec validate_totp(User.t(), String.t(), DateTime.t()) ::
           :ok | {:error, :invalid | :used}
   defp validate_totp(secret, otp, time, since: last_used) do
-    cond do
-      NimbleTOTP.valid?(secret, otp, time: time, since: last_used) ->
-        :ok
-
-      true ->
-        # Second test is needed. If :since is provided and NimbleTOTP.valid? returns false, it could either be that
-        # the OTP is wrong, or that it got used. To figure out which one it is, we need to test a second time without
-        # since, as a false this time indicates that the OTP is invalid, and a True that it got used
-        cond do
-          NimbleTOTP.valid?(secret, otp, time: time) ->
-            {:error, :used}
-
-          true ->
-            {:error, :invalid}
-        end
+    if NimbleTOTP.valid?(secret, otp, time: time, since: last_used) do
+      :ok
+    else
+      # Second test is needed. If :since is provided and
+      # NimbleTOTP.valid? returns false, it could either
+      # be that the OTP is wrong, or that it got used. To
+      # figure out which one it is, we need to test a
+      # second time without since, as a false this time
+      # indicates that the OTP is invalid, and a True
+      # that it got used
+      if NimbleTOTP.valid?(secret, otp, time: time) do
+        {:error, :used}
+      else
+        {:error, :invalid}
+      end
     end
   end
 

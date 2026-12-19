@@ -3,7 +3,6 @@
     <tr>
       <th>Reason</th>
       <th>Actions</th>
-      <th>Modifier</th>
 
       <th>Started</th>
       <th>Expires</th>
@@ -17,11 +16,10 @@
       <tr>
         <td>{action.reason}</td>
         <td>{action.restrictions |> Enum.join(", ")}</td>
-        <td>{action.score_modifier}</td>
 
         <td>{action.inserted_at |> date_to_str(format: :hms_or_ymd)}</td>
         <%= if action.expires do %>
-          <%= if Timex.compare(Timex.now(), action.expires) == 1 do %>
+          <%= if Teiserver.Helper.DateHelper.compare(NaiveDateTime.utc_now(), action.expires) == :gt do %>
             <td>Expired</td>
           <% else %>
             <td>{action.expires |> date_to_str(format: :hms_or_ymd)}</td>
@@ -36,7 +34,7 @@
 
         <td>
           <a
-            href={Routes.moderation_action_path(@conn, :show, action.id)}
+            href={~p"/moderation/action/#{action.id}"}
             class="btn btn-secondary btn-sm"
           >
             Show

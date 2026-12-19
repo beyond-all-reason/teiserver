@@ -1,14 +1,16 @@
 defmodule Teiserver.Data.Battle.ChatLibTest do
+  alias Teiserver.Account.Auth
+  alias Teiserver.Battle
+  alias Teiserver.Lobby
+  alias Teiserver.Lobby.ChatLib
   use Teiserver.DataCase, async: false
-  alias Teiserver.{CacheUser, Battle, Lobby}
   import Teiserver.TeiserverTestLib, only: [new_user: 0]
-  alias Teiserver.Lobby.{ChatLib}
 
-  # https://github.com/beyond-all-reason/teiserver/actions/runs/12845418717/job/35819461341?pr=556
+  # https://github.com/beyond-all-reason/teiserver/actions/runs/26304493524/job/77437665396?pr=1155
   @tag :needs_attention
   test "test lobby chat as bot" do
     bot_user = new_user()
-    bot_user = CacheUser.update_user(%{bot_user | bot: true, roles: ["Bot"]})
+    {:ok, bot_user} = Auth.add_roles(bot_user.id, ["Bot"])
     real_user = new_user()
 
     lobby =
@@ -16,12 +18,12 @@ defmodule Teiserver.Data.Battle.ChatLibTest do
         founder_id: bot_user.id,
         founder_name: bot_user.name,
         name: "lobby_chat_test_as_bot",
-        id: 1
+        id: :rand.uniform(999_999_999_999_999)
       })
       |> Lobby.add_lobby()
 
-    assert Lobby.get_lobby(lobby.id) != nil
-
+    lobby_id = lobby.id
+    assert %{id: ^lobby_id} = Lobby.get_lobby(lobby_id)
     Battle.set_modoption(lobby.id, "server/match/uuid", UUID.uuid1())
 
     {:ok, chat_log} = ChatLib.persist_message(bot_user, "Message from the bot", lobby.id, :say)

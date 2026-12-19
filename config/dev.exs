@@ -26,8 +26,8 @@ config :teiserver, TeiserverWeb.Endpoint,
   url: [host: "localhost"],
   http: [ip: {0, 0, 0, 0}, port: 4000],
   watchers: [
-    # Start the esbuild watcher by calling Esbuild.install_and_run(:default, args)
-    esbuild: {Esbuild, :install_and_run, [:default, ~w(--sourcemap=inline --watch)]},
+    esbuild: {Esbuild, :install_and_run, [:teiserver, ~w(--sourcemap=inline --watch)]},
+    tailwind: {Tailwind, :install_and_run, [:teiserver, ~w(--watch)]},
     dark_sass: {
       DartSass,
       :install_and_run,
@@ -42,17 +42,6 @@ config :teiserver, TeiserverWeb.Endpoint,
 
 config :teiserver, Teiserver.OAuth, issuer: "http://localhost:4000"
 
-config :dart_sass,
-  version: "1.61.0",
-  light: [
-    args: ~w(scss/light.scss ../priv/static/assets/light.css),
-    cd: Path.expand("../assets", __DIR__)
-  ],
-  dark: [
-    args: ~w(scss/dark.scss ../priv/static/assets/dark.css),
-    cd: Path.expand("../assets", __DIR__)
-  ]
-
 config :teiserver, Teiserver,
   certs: [
     keyfile: "priv/certs/localhost.key",
@@ -60,15 +49,23 @@ config :teiserver, Teiserver,
     cacertfile: "priv/certs/localhost.crt"
   ],
   enable_discord_bridge: false,
-  accept_all_emails: true
+  accept_all_emails: true,
+  require_mfa_for_privileged_roles: false,
+  hailstorm: true
 
 # Watch static and templates for browser reloading.
 config :teiserver, TeiserverWeb.Endpoint,
   live_reload: [
+    notify: [
+      live_view: [
+        ~r"lib/teiserver_web/(live|live_components|components)/.*(ex|heex)$"
+      ]
+    ],
     patterns: [
       ~r"priv/static/.*(js|css|png|jpeg|jpg|gif|svg)$",
       ~r"priv/gettext/.*(po)$",
-      ~r"lib/teiserver_web/(controllers|live|components|live_components|views|templates)/.*(ex|heex)$"
+      ~r"lib/teiserver_web/(controllers|views|templates)/.*(ex|heex)$",
+      ~r"lib/teiserver_web/(live|live_components|components)/.*(ex|heex)$"
     ]
   ]
 
@@ -93,6 +90,8 @@ config :teiserver, Teiserver.PromEx,
     folder_name: "Teiserver",
     annotate_app_lifecycle: true
   ]
+
+config :teiserver, Teiserver.IpCheck, client_module: Teiserver.IpCheck.Stub
 
 try do
   import_config "dev.secret.exs"

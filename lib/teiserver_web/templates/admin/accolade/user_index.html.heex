@@ -1,11 +1,5 @@
 <% bsname = view_colour() %>
 
-{render(
-  TeiserverWeb.Admin.GeneralView,
-  "sub_menu.html",
-  Map.merge(assigns, %{active: "accolades"})
-)}
-
 <div class="row section-menu">
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
@@ -17,14 +11,6 @@
           View user
         </a>
 
-        {render(
-          TeiserverWeb.Admin.AccoladeView,
-          "section_menu.html",
-          Map.merge(assigns, %{
-            show_search: false,
-            active: "user"
-          })
-        )}
         <br /><br />
 
         <div class="row">
@@ -36,7 +22,7 @@
                   <tr>
                     <th colspan="2">Badge</th>
                     <th>Recipient</th>
-                    <th colspan="2">&nbsp;</th>
+                    <th>&nbsp;</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -47,7 +33,7 @@
                           style={"background-color: #{accolade.badge_type.colour}; color: #FFF;"}
                           width="22"
                         >
-                          {central_component("icon", icon: accolade.badge_type.icon)}
+                          <Fontawesome.icon icon={accolade.badge_type.icon} style="regular" />
                         </td>
                         <td style={"background-color: #{rgba_css accolade.badge_type.colour};"}>
                           {accolade.badge_type.name}
@@ -55,14 +41,6 @@
                         <td>{accolade.recipient.name}</td>
 
                         <td>{date_to_str(accolade.inserted_at, format: :hms_or_dmy)}</td>
-                        <td>
-                          <a
-                            href={Routes.ts_admin_accolade_path(@conn, :show, accolade.id)}
-                            class="btn btn-secondary btn-sm"
-                          >
-                            Show
-                          </a>
-                        </td>
                       </tr>
                     <% end %>
                   <% end %>
@@ -78,7 +56,7 @@
                   <tr>
                     <th colspan="2">Badge</th>
                     <th>Giver</th>
-                    <th colspan="2">&nbsp;</th>
+                    <th>&nbsp;</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -89,7 +67,7 @@
                           style={"background-color: #{accolade.badge_type.colour}; color: #FFF;"}
                           width="22"
                         >
-                          {central_component("icon", icon: accolade.badge_type.icon)}
+                          <Fontawesome.icon icon={accolade.badge_type.icon} style="regular" />
                         </td>
                         <td style={"background-color: #{rgba_css accolade.badge_type.colour};"}>
                           {accolade.badge_type.name}
@@ -97,14 +75,6 @@
                         <td>{accolade.giver.name}</td>
 
                         <td>{date_to_str(accolade.inserted_at, format: :hms_or_dmy)}</td>
-                        <td>
-                          <a
-                            href={Routes.ts_admin_accolade_path(@conn, :show, accolade.id)}
-                            class="btn btn-secondary btn-sm"
-                          >
-                            Show
-                          </a>
-                        </td>
                       </tr>
                     <% end %>
                   <% end %>

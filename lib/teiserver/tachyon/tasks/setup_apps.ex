@@ -2,13 +2,17 @@ defmodule Teiserver.Tachyon.Tasks.SetupApps do
   @moduledoc """
   Ensure the database has the required OAuth applications for tachyon lobby
   and asset managements
-  This tasks requires the root user to be setup (root@localhost)
+  This tasks requires the root user to be setup (root@teiserver.local)
   """
-  require Logger
 
+  alias Teiserver.Account
+  alias Teiserver.OAuth
+  alias Teiserver.OAuth.Application, as: OAuthApplication
   alias Teiserver.OAuth.ApplicationQueries
 
-  def ensure_lobby_app() do
+  require Logger
+
+  def ensure_lobby_app do
     root = find_root_user!()
 
     ensure_app(%{
@@ -23,7 +27,7 @@ defmodule Teiserver.Tachyon.Tasks.SetupApps do
     })
   end
 
-  def ensure_asset_admin_app() do
+  def ensure_asset_admin_app do
     root = find_root_user!()
 
     ensure_app(%{
@@ -35,7 +39,7 @@ defmodule Teiserver.Tachyon.Tasks.SetupApps do
     })
   end
 
-  def ensure_user_admin_app() do
+  def ensure_user_admin_app do
     root = find_root_user!()
 
     ensure_app(%{
@@ -49,13 +53,13 @@ defmodule Teiserver.Tachyon.Tasks.SetupApps do
 
   defp ensure_app(app_attrs) do
     case ApplicationQueries.get_application_by_uid(app_attrs.uid) do
-      %Teiserver.OAuth.Application{} = app ->
+      %OAuthApplication{} = app ->
         Logger.info("#{app_attrs.name} app already setup")
         app
 
       nil ->
         res =
-          Teiserver.OAuth.create_application(app_attrs)
+          OAuth.create_application(app_attrs)
 
         case res do
           {:error, changeset} ->
@@ -68,9 +72,9 @@ defmodule Teiserver.Tachyon.Tasks.SetupApps do
     end
   end
 
-  defp find_root_user!() do
-    case Teiserver.Account.get_user_by_email("root@localhost") do
-      nil -> raise "Cannot find root user root@localhost, set it up first"
+  defp find_root_user! do
+    case Account.query_user(search: [email_lower: "root@teiserver.local"]) do
+      nil -> raise "Cannot find root user root@teiserver.local, set it up first"
       root -> root
     end
   end

@@ -1,14 +1,13 @@
 defmodule Teiserver.Lobby.CommandLib do
-  @moduledoc """
+  @moduledoc false
 
-  """
-
-  alias Teiserver.{Account, Battle}
-  alias Teiserver.Lobby.ChatLib
+  alias Teiserver.Account
+  alias Teiserver.Account.User
+  alias Teiserver.Battle
   alias Teiserver.Data.Types, as: T
-  require Logger
+  alias Teiserver.Lobby.ChatLib
 
-  @spec handle_command(T.lobby_server_state(), T.userid(), String.t()) :: T.lobby_server_state()
+  @spec handle_command(T.lobby_server_state(), User.id(), String.t()) :: T.lobby_server_state()
   def handle_command(state, userid, message) do
     [name | args] = String.split(message, " ")
     name = String.downcase(name)
@@ -33,7 +32,7 @@ defmodule Teiserver.Lobby.CommandLib do
   end
 
   @spec cache_lobby_commands() :: :ok
-  def cache_lobby_commands() do
+  def cache_lobby_commands do
     {:ok, module_list} = :application.get_key(:teiserver, :modules)
 
     lookup =
@@ -48,7 +47,6 @@ defmodule Teiserver.Lobby.CommandLib do
         exports = function_exported?(m, :name, 0) && function_exported?(m, :execute, 2)
 
         # if not exports do
-        #   Logger.error("LobbyCommand #{inspect m} does not export all the required functions")
         # end
 
         exports
@@ -68,9 +66,7 @@ defmodule Teiserver.Lobby.CommandLib do
       Teiserver.store_put(:lobby_command_cache, key, func)
     end)
 
-    # Special case
-    no_command_module = Teiserver.Lobby.Commands.NoCommand
-    Teiserver.store_put(:lobby_command_cache, "no_command", no_command_module)
+    Teiserver.store_put(:lobby_command_cache, "no_command", Teiserver.Lobby.Commands.NoCommand)
 
     # Delete out-dated keys
     old

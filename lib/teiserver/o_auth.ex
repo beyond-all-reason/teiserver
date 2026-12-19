@@ -1,22 +1,26 @@
 defmodule Teiserver.OAuth do
+  @moduledoc false
+  alias Plug.Conn
+  alias Teiserver.Account.User
+  alias Teiserver.Bot.Bot
+  alias Teiserver.OAuth.Application
+  alias Teiserver.OAuth.ApplicationLib
+  alias Teiserver.OAuth.ApplicationQueries
+  alias Teiserver.OAuth.Code
+  alias Teiserver.OAuth.CodeQueries
+  alias Teiserver.OAuth.Credential
+  alias Teiserver.OAuth.CredentialQueries
+  alias Teiserver.OAuth.Libs.ScopeLib
+  alias Teiserver.OAuth.Token
+  alias Teiserver.OAuth.TokenHash
+  alias Teiserver.OAuth.TokenQueries
   alias Teiserver.Repo
 
-  alias Teiserver.Bot.Bot
+  defdelegate allowed_scopes(), to: ScopeLib
+  defdelegate scope_description(scope), to: ScopeLib
 
-  alias Teiserver.OAuth.{
-    Application,
-    Code,
-    Token,
-    Credential,
-    ApplicationQueries,
-    CodeQueries,
-    TokenQueries,
-    CredentialQueries,
-    TokenHash
-  }
-
-  alias Teiserver.Account.User
-  alias Teiserver.Data.Types, as: T
+  @spec confidential_app?(Application.t()) :: boolean()
+  defdelegate confidential_app?(app), to: ApplicationLib, as: :confidential?
 
   # @spec change_application(Application.t(), map() | nil) :: Ecto.Changeset
   def change_application(%Application{} = app, attrs \\ %{}) do
@@ -36,13 +40,16 @@ defmodule Teiserver.OAuth do
   @spec delete_application(Application.t()) :: :ok | {:error, term()}
   def delete_application(app) do
     case Repo.delete(app) do
-      {:ok, _} -> :ok
+      {:ok, _app} -> :ok
       {:error, err} -> {:error, err}
     end
   end
 
   @type option :: {:now, DateTime.t()}
   @type options :: [option]
+
+  @spec get_application_by_id(Application.id()) :: Application.t() | nil
+  defdelegate get_application_by_id(uid), to: ApplicationQueries
 
   @spec get_application_by_uid(Application.app_id()) :: Application.t() | nil
   defdelegate get_application_by_uid(uid), to: ApplicationQueries
@@ -98,7 +105,7 @@ defmodule Teiserver.OAuth do
   defp localhost?("127.0.0.1"), do: true
   defp localhost?("::1"), do: true
   defp localhost?("0:0:0:0:0:0:0:1"), do: true
-  defp localhost?(_), do: false
+  defp localhost?(_host), do: false
 
   @doc """
   Some applications are not meant to allow authorization code grants
@@ -114,13 +121,13 @@ defmodule Teiserver.OAuth do
   The token scopes are the same as the application
   """
   @spec create_code(
-          User.t() | T.userid(),
+          User.t(),
           %{
-            id: integer(),
-            scopes: Application.scopes(),
-            redirect_uri: String.t(),
-            challenge: String.t(),
-            challenge_method: String.t()
+            required(:application) => Application.t(),
+            required(:scopes) => Application.scopes(),
+            required(:redirect_uri) => String.t(),
+            optional(:challenge) => String.t(),
+            optional(:challenge_method) => String.t()
           },
           options()
         ) ::
@@ -128,35 +135,26 @@ defmodule Teiserver.OAuth do
   def create_code(user, attrs, opts \\ [])
 
   def create_code(%User{} = user, attrs, opts) do
-    create_code(user.id, attrs, opts)
-  end
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    %Application{} = app = attrs.application
 
-  def create_code(user, attrs, opts) when is_map(user) do
-    create_code(user.id, attrs, opts)
-  end
-
-  def create_code(user_id, attrs, opts) do
-    now = Keyword.get(opts, :now, Timex.now())
-    app_id = attrs.id
-
-    if ApplicationQueries.application_allows_code?(app_id) do
-      {selector, hashed_verifier, full_code} = TokenHash.generate_token()
-
-      code_attrs = %{
-        selector: selector,
-        hashed_verifier: hashed_verifier,
-        owner_id: user_id,
-        application_id: app_id,
+    if ApplicationQueries.application_allows_code?(app) do
+      # don't do any validation on the challenge yet, this is done when exchanging
+      # the code for a token
+      attrs = %{
+        value: generate_token_value(),
+        owner: user,
+        application: attrs.application,
         scopes: attrs.scopes,
-        expires_at: Timex.add(now, Timex.Duration.from_minutes(5)),
+        expires_at: DateTime.shift(now, minute: 5),
         redirect_uri: Map.get(attrs, :redirect_uri),
         challenge: Map.get(attrs, :challenge),
         challenge_method: Map.get(attrs, :challenge_method)
       }
 
-      with {:ok, code} <- %Code{} |> Code.changeset(code_attrs) |> Repo.insert() do
-        {:ok, %{code | value: full_code}}
-      end
+      %Code{}
+      |> Code.changeset(attrs)
+      |> Repo.insert()
     else
       {:error, :invalid_flow}
     end
@@ -175,97 +173,71 @@ defmodule Teiserver.OAuth do
         {:error, :no_code}
 
       code ->
-        now = Keyword.get(opts, :now, Timex.now())
+        now = Keyword.get(opts, :now, DateTime.utc_now())
         check_expiry(code, now)
     end
   end
 
   @spec create_token(
-          User.t() | T.userid(),
-          %{
-            :id => integer(),
-            :scopes => Application.scopes(),
-            optional(:original_scopes) => Application.scopes()
-          },
+          User.t() | Bot.t(),
+          Application.t()
+          | %{
+              :id => integer(),
+              :scopes => Application.scopes(),
+              optional(:original_scopes) => Application.scopes()
+            },
           create_refresh: boolean() | options(),
           scopes: Application.scopes()
         ) ::
           {:ok, Token.t()} | {:error, :invalid_scope | Ecto.Changeset.t()}
-  def create_token(user_id, application, opts \\ [])
-
-  def create_token(%User{} = user, application, opts) do
-    create_token(user.id, application, opts)
-  end
-
-  def create_token(user, application, opts) when is_map(user) do
-    create_token(user.id, application, opts)
-  end
-
-  def create_token(user_id, application, opts) do
-    do_create_token(%{owner_id: user_id}, application, opts)
-  end
-
-  defp do_create_token(owner_attr, application, opts) do
+  def create_token(owner, application, opts) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
     scopes = opts[:scopes]
 
+    owner_attrs =
+      case owner do
+        %User{} = user -> %{owner: user, owner_id: user.id}
+        %Bot{} = bot -> %{bot: bot, bot_id: bot.id}
+      end
+
     if Enum.empty?(scopes) ||
-         not MapSet.subset?(MapSet.new(scopes), MapSet.new(application.scopes)) do
+         not (MapSet.new(scopes) |> MapSet.subset?(MapSet.new(application.scopes))) do
       {:error, :invalid_scope}
     else
-      {selector, hashed_verifier, full_token} = TokenHash.generate_token()
-
       token_attrs =
         %{
-          selector: selector,
-          hashed_verifier: hashed_verifier,
+          value: generate_token_value(),
           application_id: application.id,
           scopes: scopes,
           original_scopes: Map.get(application, :original_scopes, application.scopes),
-          expires_at: Timex.add(now, Timex.Duration.from_minutes(30)),
+          expires_at: DateTime.shift(now, minute: 30),
           type: :access
         }
-        |> Map.merge(owner_attr)
+        |> Map.merge(owner_attrs)
 
-      {refresh_attrs, refresh_value} =
+      refresh_attrs =
         if Keyword.get(opts, :create_refresh, true) do
-          {refresh_selector, refresh_hashed, refresh_full} =
-            TokenHash.generate_token()
-
-          attrs =
-            %{
-              selector: refresh_selector,
-              hashed_verifier: refresh_hashed,
-              application_id: application.id,
-              scopes: scopes,
-              original_scopes: application.scopes,
-              # there's no real recourse when the refresh token expires and it's
-              # quite annoying, so make it "never" expire.
-              expires_at: Timex.add(now, Timex.Duration.from_days(365 * 100)),
-              type: :refresh,
-              refresh_token: nil
-            }
-            |> Map.merge(owner_attr)
-
-          {attrs, refresh_full}
+          %{
+            value: generate_token_value(),
+            application_id: application.id,
+            scopes: scopes,
+            original_scopes: application.scopes,
+            # there's no real recourse when the refresh token expires and it's
+            # quite annoying, so make it "never" expire.
+            expires_at: DateTime.shift(now, day: 365 * 100),
+            type: :refresh,
+            refresh_token: nil
+          }
+          |> Map.merge(owner_attrs)
         else
-          {nil, nil}
+          nil
         end
 
       token_attrs = Map.put(token_attrs, :refresh_token, refresh_attrs)
 
-      with {:ok, token} <- %Token{} |> Token.changeset(token_attrs) |> Repo.insert() do
-        token = %{token | value: full_token}
-
-        token =
-          if token.refresh_token do
-            %{token | refresh_token: %{token.refresh_token | value: refresh_value}}
-          else
-            token
-          end
-
-        {:ok, token}
-      end
+      %Token{}
+      |> Token.changeset(token_attrs)
+      |> Repo.insert()
     end
   end
 
@@ -282,7 +254,7 @@ defmodule Teiserver.OAuth do
         {:error, :no_token}
 
       token ->
-        now = Keyword.get(opts, :now, Timex.now())
+        now = Keyword.get(opts, :now, DateTime.utc_now())
         check_expiry(token, now)
     end
   end
@@ -291,21 +263,26 @@ defmodule Teiserver.OAuth do
   Given an authorization code, creates and return an authentication token
   (and its associated refresh token).
   """
-  @spec exchange_code(Code.t(), String.t(), String.t() | nil, options()) ::
+  @type exchange_arg ::
+          {:verifier, String.t()} | {:redirect_uri, String.t() | {:client_secret, String.t()}}
+  @type exchange_args :: [exchange_arg()]
+  @spec exchange_code(Code.t(), args :: exchange_args(), options()) ::
           {:ok, Token.t()} | {:error, term()}
-  def exchange_code(code, verifier, redirect_uri \\ nil, opts \\ []) do
-    now = Keyword.get(opts, :now, Timex.now())
+  def exchange_code(code, args, opts \\ []) do
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    redirect_uri = args[:redirect_uri]
 
     with {:ok, code} <- check_expiry(code, now),
          :ok <-
            if(code.redirect_uri == redirect_uri, do: :ok, else: {:error, :redirect_uri_mismatch}),
-         :ok <- check_verifier(code, verifier) do
+         :ok <- check_verifier(code, args[:verifier]),
+         :ok <- check_client_secret(code.application, args[:client_secret]) do
       Repo.transaction(fn ->
         Repo.delete!(code)
 
         {:ok, token} =
           create_token(
-            code.owner_id,
+            code.owner,
             %{id: code.application_id, scopes: code.scopes},
             Keyword.put(opts, :scopes, code.scopes)
           )
@@ -316,20 +293,38 @@ defmodule Teiserver.OAuth do
   end
 
   @spec check_verifier(Code.t(), String.t()) :: :ok | {:error, term()}
-  defp check_verifier(%Code{challenge_method: :plain, challenge: challenge}, verifier) do
+  defp check_verifier(%Code{} = code, verifier) do
+    case {code.challenge, verifier} do
+      # only confidential clients can create code without a challenge, not
+      # passing a verifier is thus OK
+      {nil, nil} ->
+        :ok
+
+      {nil, _not_nil} ->
+        {:error, "unexpected code verifier"}
+
+      {_challenge, nil} ->
+        {:error, "missing code verifier, PKCE is required"}
+
+      _x ->
+        do_check_verifier(code, verifier)
+    end
+  end
+
+  defp do_check_verifier(%Code{challenge_method: :plain, challenge: challenge}, verifier) do
     with :ok <- valid_verifier(verifier) do
       compare_hash(challenge, verifier)
     end
   end
 
-  defp check_verifier(%Code{challenge_method: :S256, challenge: challenge}, verifier) do
+  defp do_check_verifier(%Code{challenge_method: :S256, challenge: challenge}, verifier) do
     with :ok <- valid_verifier(verifier),
          {:ok, challenge} <- Base.url_decode64(challenge, padding: false, ignore: :whitespace) do
       compare_hash(challenge, :crypto.hash(:sha256, verifier))
     end
   end
 
-  defp check_verifier(_, _), do: {:error, :invalid_verifier}
+  defp do_check_verifier(_code, _verifier), do: {:error, :invalid_verifier}
 
   # A-Z, a-z, 0-9, and the punctuation characters -._~
   defp valid_verifier(verifier) do
@@ -342,7 +337,8 @@ defmodule Teiserver.OAuth do
       s > 128 ->
         {:error, "verifier cannot be more than 128 chars"}
 
-      not String.match?(verifier, ~r/[A-Za-z0-9\-._~]/) ->
+      # Anchor with \A/\z so the whole string must be valid, not just one character
+      not String.match?(verifier, ~r/\A[A-Za-z0-9\-._~]+\z/) ->
         {:error, "verifier contains illegal characters"}
 
       true ->
@@ -363,7 +359,29 @@ defmodule Teiserver.OAuth do
     end
   end
 
-  @spec refresh_token(Token.t(), [option() | {:scopes, Application.scopes()}]) ::
+  defp check_client_secret(%Application{} = app, client_secret) do
+    case {ApplicationLib.confidential?(app), client_secret} do
+      {false, nil} ->
+        :ok
+
+      {false, _s} ->
+        {:error, "public client don't have client_secret"}
+
+      {true, nil} ->
+        {:error, "missing required client_secret"}
+
+      {true, s} ->
+        if ApplicationLib.verify_secret(s, app) do
+          :ok
+        else
+          {:error, "invalid client_secret"}
+        end
+    end
+  end
+
+  @spec refresh_token(Token.t(), [
+          option() | {:scopes, Application.scopes()} | {:client_secret, String.t()}
+        ]) ::
           {:ok, Token.t()} | {:error, term()}
   def refresh_token(token, opts \\ [])
 
@@ -372,42 +390,45 @@ defmodule Teiserver.OAuth do
   end
 
   def refresh_token(token, opts) do
-    now = Keyword.get(opts, :now, Timex.now())
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    token = Repo.preload(token, [:application, :bot, :owner])
 
-    case check_expiry(token, now) do
-      {:error, :expired} ->
-        {:error, :expired}
+    with {:ok, _tok} <- check_expiry(token, now),
+         :ok <- check_client_secret(token.application, opts[:client_secret]) do
+      scopes = Keyword.get(opts, :scopes, token.scopes)
 
-      _ ->
-        token =
-          if Ecto.assoc_loaded?(token.application) do
-            token
-          else
-            Repo.preload(token, [:application, :owner, :bot])
+      refresh_attr = %{
+        id: token.application.id,
+        scopes: scopes,
+        original_scopes: token.original_scopes
+      }
+
+      tx_result =
+        Repo.transaction(fn ->
+          with {:ok, new_token} <-
+                 create_token(token.owner, refresh_attr, Keyword.put(opts, :scopes, scopes)) do
+            TokenQueries.delete_refresh_token(token)
+            new_token
           end
+        end)
 
-        scopes = Keyword.get(opts, :scopes, token.scopes)
-
-        refresh_attr = %{
-          id: token.application.id,
-          scopes: scopes,
-          original_scopes: token.original_scopes
-        }
-
-        tx_result =
-          Repo.transaction(fn ->
-            with {:ok, new_token} <-
-                   create_token(token.owner_id, refresh_attr, Keyword.put(opts, :scopes, scopes)) do
-              TokenQueries.delete_refresh_token(token)
-              new_token
-            end
-          end)
-
-        case tx_result do
-          {:ok, {:error, err}} -> {:error, err}
-          other -> other
-        end
+      case tx_result do
+        {:ok, {:error, err}} -> {:error, err}
+        other -> other
+      end
     end
+  end
+
+  @spec generate_client_credentials() :: {client_id :: String.t(), secret :: String.t()}
+  def generate_client_credentials do
+    client_id = UUID.uuid4()
+    secret = 32 |> :crypto.strong_rand_bytes() |> Base.hex_encode32()
+    {client_id, secret}
+  end
+
+  @spec generate_token_value() :: String.t()
+  def generate_token_value do
+    TokenHash.generate_token()
   end
 
   @doc """
@@ -448,7 +469,7 @@ defmodule Teiserver.OAuth do
   @spec delete_credential(Credential.t() | Credential.id()) :: :ok | {:error, term()}
   def delete_credential(%Credential{} = cred) do
     case Repo.delete(cred) do
-      {:ok, _} -> :ok
+      {:ok, _credential} -> :ok
       {:error, err} -> {:error, err}
     end
   end
@@ -478,10 +499,14 @@ defmodule Teiserver.OAuth do
   @spec get_token_from_credentials(Credential.t(), Application.scopes()) ::
           {:ok, Token.t()} | {:error, term()}
   def get_token_from_credentials(credential, scopes) do
-    do_create_token(%{bot_id: credential.bot_id}, credential.application,
-      create_refresh: false,
-      scopes: scopes
-    )
+    bot =
+      if Ecto.assoc_loaded?(credential.bot) do
+        credential.bot
+      else
+        Repo.preload(credential, [:bot]).bot
+      end
+
+    create_token(bot, credential.application, create_refresh: false, scopes: scopes)
   end
 
   @doc """
@@ -490,7 +515,7 @@ defmodule Teiserver.OAuth do
   @spec delete_expired_codes(DateTime.t() | nil) :: non_neg_integer()
   def delete_expired_codes(now \\ nil) do
     now = now || DateTime.utc_now()
-    {count, _} = CodeQueries.base_query() |> CodeQueries.expired(now) |> Repo.delete_all()
+    {count, _deleted} = CodeQueries.base_query() |> CodeQueries.expired(now) |> Repo.delete_all()
     count
   end
 
@@ -500,7 +525,10 @@ defmodule Teiserver.OAuth do
   @spec delete_expired_tokens(DateTime.t() | nil) :: non_neg_integer()
   def delete_expired_tokens(now \\ nil) do
     now = now || DateTime.utc_now()
-    {count, _} = TokenQueries.base_query() |> TokenQueries.expired(now) |> Repo.delete_all()
+
+    {count, _deleted} =
+      TokenQueries.base_query() |> TokenQueries.expired(now) |> Repo.delete_all()
+
     count
   end
 
@@ -523,29 +551,29 @@ defmodule Teiserver.OAuth do
   @doc """
   Similar to Plug.BasicAuth.parse_basic_auth but compliant with OAuth special handling
   """
-  @spec parse_basic_auth(Plug.Conn.t()) ::
+  @spec parse_basic_auth(Conn.t()) ::
           {client_id :: String.t(), client_secret :: String.t()} | :error
-  def parse_basic_auth(%Plug.Conn{} = conn) do
-    with ["Basic " <> encoded_parts] <- Plug.Conn.get_req_header(conn, "authorization"),
+  def parse_basic_auth(%Conn{} = conn) do
+    with ["Basic " <> encoded_parts] <- Conn.get_req_header(conn, "authorization"),
          {:ok, decoded} <- Base.decode64(encoded_parts),
          [client_id, client_secret] <- :binary.split(decoded, ":") do
       {URI.decode_www_form(client_id), URI.decode_www_form(client_secret)}
     else
-      _ -> :error
+      _other -> :error
     end
   end
 
   @doc """
   Returns all OAuth applications that the user has authorized (has tokens for, including expired ones).
   """
-  @spec list_authorized_applications(T.userid()) :: [Application.t()]
+  @spec list_authorized_applications(User.id()) :: [Application.t()]
   defdelegate list_authorized_applications(user_id), to: ApplicationQueries
 
   @doc """
   Returns the count of active tokens for each application that the user has authorized.
   Counts only the user's tokens, not all tokens for the application.
   """
-  @spec get_application_token_counts(T.userid()) :: %{
+  @spec get_application_token_counts(User.id()) :: %{
           Application.id() => non_neg_integer()
         }
   defdelegate get_application_token_counts(user_id), to: ApplicationQueries
@@ -554,25 +582,27 @@ defmodule Teiserver.OAuth do
   Revokes all tokens and codes for a specific application for a user.
   This includes access tokens, refresh tokens, and authorization codes.
   """
-  @spec revoke_application_access(T.userid(), Application.id()) ::
+  @spec revoke_application_access(User.id(), Application.id()) ::
           :ok | {:error, term()}
   def revoke_application_access(user_id, application_id) do
-    Repo.transaction(fn ->
-      _token_count =
-        ApplicationQueries.delete_user_application_tokens(user_id, application_id)
+    result =
+      Repo.transaction(fn ->
+        _token_count =
+          ApplicationQueries.delete_user_application_tokens(user_id, application_id)
 
-      _code_count = ApplicationQueries.delete_user_application_codes(user_id, application_id)
+        _code_count = ApplicationQueries.delete_user_application_codes(user_id, application_id)
 
-      :ok
-    end)
-    |> case do
+        :ok
+      end)
+
+    case result do
       {:ok, result} -> result
       {:error, reason} -> {:error, reason}
     end
   end
 
   defp check_expiry(obj, now) do
-    if Timex.after?(now, Map.fetch!(obj, :expires_at)) do
+    if DateTime.compare(now, Map.fetch!(obj, :expires_at)) == :gt do
       {:error, :expired}
     else
       {:ok, obj}

@@ -3,16 +3,17 @@ defmodule TeiserverWeb.Admin.AssetController do
   management engine and game version for tachyon
   """
 
-  use TeiserverWeb, :controller
-
   alias Teiserver.Asset
 
+  use TeiserverWeb, :controller
+
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Staff.Admin,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
-  plug :add_breadcrumb, name: "Admin", url: "/teiserver/admin"
+  plug :add_breadcrumb, name: "Admin", url: "/admin"
   plug :add_breadcrumb, name: "Assets", url: "/teiserver/admin/asset"
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
@@ -50,7 +51,7 @@ defmodule TeiserverWeb.Admin.AssetController do
     end
   end
 
-  def create_engine(conn, _) do
+  def create_engine(conn, _params) do
     conn
     |> put_status(:bad_request)
     |> assign(:page_title, "BAR - new engine version")
@@ -86,7 +87,7 @@ defmodule TeiserverWeb.Admin.AssetController do
     end
   end
 
-  def new_game(conn, _) do
+  def new_game(conn, _params) do
     changeset = Asset.change_game()
 
     conn
@@ -110,7 +111,7 @@ defmodule TeiserverWeb.Admin.AssetController do
     end
   end
 
-  def create_game(conn, _) do
+  def create_game(conn, _params) do
     conn
     |> put_status(:bad_request)
     |> assign(:page_title, "BAR - new game version")

@@ -1,21 +1,18 @@
-# defmodule Teiserver.Data.ClientStruct do
-#   @enforce_keys [:in_game, :away, :rank, :moderator, :bot]
-#   defstruct [
-#     :id, :name, :team_size, :icon, :colour, :settings, :conditions, :map_list,
-#     current_search_time: 0, current_size: 0, contents: [], pid: nil
-#   ]
-# end
-
 defmodule Teiserver.Client do
   @moduledoc false
-  alias Phoenix.PubSub
-  alias Teiserver.{CacheUser, Account, Telemetry, Clans, Coordinator}
-  alias Teiserver.Lobby
-  alias Teiserver.Account.ClientLib
-  # alias Teiserver.Helper.TimexHelper
-  require Logger
 
+  alias Phoenix.PubSub
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.CalculateSmurfKeyTask
+  alias Teiserver.Account.ClientLib
+  alias Teiserver.Account.User
+  alias Teiserver.Coordinator
   alias Teiserver.Data.Types, as: T
+  alias Teiserver.Lobby
+  alias Teiserver.Telemetry
+
+  require Logger
 
   @spec create(map()) :: map()
   def create(client) do
@@ -46,15 +43,12 @@ defmodule Teiserver.Client do
         side: 0,
         role: "spectator",
         lobby_id: nil,
-        print_client_messages: false,
-        print_server_messages: false,
         chat_times: [],
         temp_mute_count: 0,
         ip: nil,
         country: nil,
         lobby_client: nil,
         app_status: nil,
-        shadowbanned: false,
         awaiting_warn_ack: false,
         warned: false,
         muted: false,
@@ -62,7 +56,6 @@ defmodule Teiserver.Client do
         lobby_host: false,
         queues: [],
         party_id: nil,
-        clan_tag: nil,
         token_id: nil,
         protocol: nil
       },
@@ -88,15 +81,9 @@ defmodule Teiserver.Client do
     }
   end
 
-  @spec login(T.user(), atom(), String.t() | nil) :: T.client()
+  @spec login(User.t(), atom(), String.t() | nil) :: T.client()
   def login(user, protocol, ip \\ nil, token_id \\ nil) do
     stats = Account.get_user_stat_data(user.id)
-
-    clan_tag =
-      case Clans.get_clan(user.clan_id) do
-        nil -> nil
-        clan -> clan.tag
-      end
 
     client =
       create(%{
@@ -104,22 +91,29 @@ defmodule Teiserver.Client do
         userid: user.id,
         name: user.name,
         tcp_pid: self(),
-        rank: user.rank,
-        moderator: CacheUser.is_moderator?(user) or CacheUser.is_event_organizer?(user),
-        bot: CacheUser.is_bot?(user),
+        rank: stats["rank"] || 0,
+        moderator: Auth.moderator?(user) or Auth.is_event_organizer?(user),
+        bot: Auth.is_bot?(user),
         away: false,
         in_game: false,
         ip: ip || stats["last_ip"],
         country: stats["country"] || "??",
         lobby_client: stats["lobby_client"],
-        shadowbanned: CacheUser.is_shadowbanned?(user),
-        muted: CacheUser.has_mute?(user),
+        muted: Account.has_mute?(user),
         awaiting_warn_ack: false,
         warned: false,
         token_id: token_id,
-        clan_tag: clan_tag,
         protocol: protocol
       })
+
+    # If enabled during testing we will get foreign key errors as the test shuts down
+    if not Application.get_env(:teiserver, Teiserver)[:test_mode] do
+      Account.create_smurf_key(
+        user.id,
+        "ip",
+        CalculateSmurfKeyTask.calculate_string_fingerprint(ip)
+      )
+    end
 
     ClientLib.start_client_server(client)
 
@@ -130,6 +124,7 @@ defmodule Teiserver.Client do
         channel: "client_inout",
         event: :login,
         userid: user.id,
+        username: user.name,
         client: client
       }
     )
@@ -152,15 +147,6 @@ defmodule Teiserver.Client do
       }
     )
 
-    # Message logging
-    if user.print_client_messages do
-      enable_client_message_print(user.id)
-    end
-
-    if user.print_server_messages do
-      enable_server_message_print(user.id)
-    end
-
     # Lets give everything a chance to propagate
     :timer.sleep(150)
 
@@ -180,33 +166,36 @@ defmodule Teiserver.Client do
   defdelegate get_client_by_name(name), to: ClientLib
 
   @spec get_client_by_id(nil) :: nil
-  @spec get_client_by_id(T.userid()) :: nil | T.client()
+  @spec get_client_by_id(User.id()) :: nil | T.client()
   defdelegate get_client_by_id(userid), to: ClientLib
 
-  @spec get_clients([T.userid()]) :: List.t()
+  @spec get_clients([User.id()]) :: List.t()
   defdelegate get_clients(id_list), to: ClientLib
 
-  @spec list_client_ids() :: [T.userid()]
+  @spec list_client_ids() :: [User.id()]
   defdelegate list_client_ids(), to: ClientLib
 
   @spec list_clients() :: [T.client()]
   defdelegate list_clients(), to: ClientLib
 
-  @spec list_clients([T.userid()]) :: [T.client()]
+  @spec list_clients([User.id()]) :: [T.client()]
   defdelegate list_clients(id_list), to: ClientLib
 
   @spec update(map(), :silent | :client_updated_status | :client_updated_battlestatus) ::
           T.client()
   def update(client, reason), do: ClientLib.replace_update_client(client, reason)
 
-  @spec get_client_pid(T.userid()) :: pid() | nil
+  @spec get_client_pid(User.id()) :: pid() | nil
   defdelegate get_client_pid(userid), to: ClientLib
 
-  @spec cast_client(T.userid(), any) :: any
+  @spec cast_client(User.id(), any) :: any
   defdelegate cast_client(userid, msg), to: ClientLib
 
-  @spec call_client(T.userid(), any) :: any | nil
+  @spec call_client(User.id(), any) :: any | nil
   defdelegate call_client(userid, msg), to: ClientLib
+
+  @spec set_moderator_bit(User.id(), boolean()) :: nil | :ok
+  defdelegate set_moderator_bit(user_id, moderator?), to: ClientLib
 
   @spec join_battle(T.client_id(), Integer.t(), boolean()) :: nil | T.client()
   def join_battle(userid, lobby_id, lobby_host) do
@@ -240,7 +229,7 @@ defmodule Teiserver.Client do
     end
   end
 
-  @spec disconnect(T.userid(), nil | String.t()) :: nil | :ok | {:error, any}
+  @spec disconnect(User.id(), nil | String.t()) :: nil | :ok | {:error, any}
   def disconnect(userid, reason \\ nil) do
     case get_client_by_id(userid) do
       nil -> nil
@@ -248,7 +237,7 @@ defmodule Teiserver.Client do
     end
   end
 
-  @spec kick_disconnect(T.userid(), nil | String.t()) :: nil | :ok | {:error, any}
+  @spec kick_disconnect(User.id(), nil | String.t()) :: nil | :ok | {:error, any}
   def kick_disconnect(userid, reason \\ nil) do
     case get_client_by_id(userid) do
       nil -> nil
@@ -256,13 +245,14 @@ defmodule Teiserver.Client do
     end
   end
 
-  # If it's a test user, don't worry about actually disconnecting it
+  # If it's a test user, don't worry about actually disconnecting it or
+  # logging it properly, we test simple server events and updating cache users
+  # elsewhere
   defp do_disconnect(client, reason, kick) do
     if kick do
       Coordinator.send_to_host(client.lobby_id, "!gkick #{client.name}")
     end
 
-    Telemetry.log_simple_server_event(client.userid, "disconnect:#{reason}")
     Lobby.remove_user_from_any_lobby(client.userid)
 
     # If they are part of a party, lets leave it
@@ -271,7 +261,11 @@ defmodule Teiserver.Client do
     # If a test goes wrong this can bork things and make it harder to
     # identify what actually went wrong
     if not Application.get_env(:teiserver, Teiserver)[:test_mode] do
-      Account.update_cache_user(client.userid, %{last_logout: Timex.now()})
+      client.userid
+      |> Account.get_user_by_id()
+      |> Account.script_update_user(%{last_logout: DateTime.utc_now()})
+
+      Telemetry.log_simple_server_event(client.userid, "disconnect:#{reason}")
     end
 
     if client.bot do
@@ -290,6 +284,7 @@ defmodule Teiserver.Client do
         channel: "client_inout",
         event: :disconnect,
         userid: client.userid,
+        username: client.name,
         reason: reason
       }
     )
@@ -313,15 +308,7 @@ defmodule Teiserver.Client do
     )
   end
 
-  @spec shadowban_client(T.userid()) :: :ok
-  def shadowban_client(userid) do
-    # client = get_client_by_id(userid)
-    # update(%{client | shadowbanned: true}, :silent)
-    disconnect(userid, "shadowban")
-    :ok
-  end
-
-  @spec set_awaiting_warn_ack(T.userid()) :: :ok
+  @spec set_awaiting_warn_ack(User.id()) :: :ok
   def set_awaiting_warn_ack(userid) do
     case get_client_by_id(userid) do
       nil ->
@@ -334,58 +321,10 @@ defmodule Teiserver.Client do
     :ok
   end
 
-  @spec clear_awaiting_warn_ack(T.userid()) :: :ok
+  @spec clear_awaiting_warn_ack(User.id()) :: :ok
   def clear_awaiting_warn_ack(userid) do
     client = get_client_by_id(userid)
     update(%{client | awaiting_warn_ack: false}, :silent)
     :ok
-  end
-
-  @spec enable_client_message_print(T.userid()) :: :ok
-  def enable_client_message_print(userid) do
-    case get_client_by_id(userid) do
-      nil ->
-        :ok
-
-      client ->
-        send(client.tcp_pid, {:put, :print_client_messages, true})
-        :ok
-    end
-  end
-
-  @spec disable_client_message_print(T.userid()) :: :ok
-  def disable_client_message_print(userid) do
-    case get_client_by_id(userid) do
-      nil ->
-        :ok
-
-      client ->
-        send(client.tcp_pid, {:put, :print_client_messages, false})
-        :ok
-    end
-  end
-
-  @spec enable_server_message_print(T.userid()) :: :ok
-  def enable_server_message_print(userid) do
-    case get_client_by_id(userid) do
-      nil ->
-        :ok
-
-      client ->
-        send(client.tcp_pid, {:put, :print_server_messages, true})
-        :ok
-    end
-  end
-
-  @spec disable_server_message_print(T.userid()) :: :ok
-  def disable_server_message_print(userid) do
-    case get_client_by_id(userid) do
-      nil ->
-        :ok
-
-      client ->
-        send(client.tcp_pid, {:put, :print_server_messages, false})
-        :ok
-    end
   end
 end

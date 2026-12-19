@@ -1,13 +1,17 @@
 defmodule TeiserverWeb.Communication.ChatLive.Index do
-  use TeiserverWeb, :live_view
-  alias Teiserver.{Account, Coordinator, Chat}
+  alias Teiserver.Account
+  alias Teiserver.Chat
+  alias Teiserver.Chat.SpringLobbyMessageLib
+  alias Teiserver.Coordinator
 
-  @impl true
+  use TeiserverWeb, :live_view
+
+  @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
     socket =
       socket
       |> assign(:site_menu_active, "chat")
-      |> assign(:view_colour, Teiserver.Chat.LobbyMessageLib.colours())
+      |> assign(:view_colour, SpringLobbyMessageLib.colours())
       |> assign(:messages, [])
       |> assign(:usernames, %{})
       |> add_breadcrumb(name: "Chat", url: "/chat")
@@ -17,7 +21,7 @@ defmodule TeiserverWeb.Communication.ChatLive.Index do
     {:ok, socket}
   end
 
-  # @impl true
+  # @impl Phoenix.LiveView
   # def handle_params(%{"tab" => tab} = params, _url, socket) do
   #   socket = socket
   #     |> assign(:tab, tab)
@@ -37,7 +41,7 @@ defmodule TeiserverWeb.Communication.ChatLive.Index do
   #   socket
   # end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_event("filter-update", event, %{assigns: %{filters: filters}} = socket) do
     [key] = event["_target"]
     value = event[key]
@@ -72,10 +76,10 @@ defmodule TeiserverWeb.Communication.ChatLive.Index do
 
     inserted_after =
       case filters["timeframe"] do
-        "24 hours" -> Timex.now() |> Timex.shift(hours: -24)
-        "2 days" -> Timex.now() |> Timex.shift(days: -2)
-        "7 days" -> Timex.now() |> Timex.shift(days: -7)
-        _ -> nil
+        "24 hours" -> DateTime.shift(DateTime.utc_now(), hour: -24)
+        "2 days" -> DateTime.shift(DateTime.utc_now(), day: -2)
+        "7 days" -> DateTime.shift(DateTime.utc_now(), day: -7)
+        _other -> nil
       end
 
     {mode, userid} =
@@ -102,11 +106,8 @@ defmodule TeiserverWeb.Communication.ChatLive.Index do
 
     messages =
       case mode do
-        nil ->
-          []
-
         "Lobby" ->
-          Chat.list_lobby_messages(
+          Chat.list_spring_lobby_messages(
             search: [
               term: filters["term"],
               user_id: userid,
@@ -129,17 +130,8 @@ defmodule TeiserverWeb.Communication.ChatLive.Index do
             order_by: filters["order"]
           )
 
-        "Party" ->
-          Chat.list_party_messages(
-            search: [
-              term: filters["term"],
-              user_id: userid,
-              inserted_after: inserted_after,
-              user_id_not_in: excluded_ids
-            ],
-            limit: 100,
-            order_by: filters["order"]
-          )
+        _other ->
+          []
       end
 
     extra_usernames =

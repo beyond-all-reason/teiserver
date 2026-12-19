@@ -1,19 +1,28 @@
 defmodule Teiserver.Coordinator.CoordinatorCommands do
-  alias Teiserver.{CacheUser, Account, Client, Coordinator, Moderation}
-  alias Teiserver.Lobby
-  alias Teiserver.Helper.NumberHelper
-  alias Teiserver.Account.{AccoladeLib, CodeOfConductData}
-  alias Teiserver.Coordinator.CoordinatorLib
+  @moduledoc false
+  alias ExULID.ULID
+  alias Teiserver.Account
+  alias Teiserver.Account.AccoladeLib
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.CodeOfConductData
+  alias Teiserver.Chat
+  alias Teiserver.Client
   alias Teiserver.Config
+  alias Teiserver.Coordinator
+  alias Teiserver.Coordinator.CoordinatorLib
+  alias Teiserver.Game.MatchRatingLib
+  alias Teiserver.Helper.NumberHelper
+  alias Teiserver.Lobby
+  alias Teiserver.Moderation
 
   @splitter "---------------------------"
-  @always_allow ~w(help whoami whois discord coc mute unmute ignore unignore website party)
+  @always_allow ~w(help whoami whois coc mute unmute ignore unignore website party modme)
   # These commands are handled by coordinator commands, but are not on the always allow list
-  @mod_allow ~w(modparty unparty)
+  @mod_allow ~w(modparty unparty unmodme)
   @forward_to_consul ~w(s status players follow joinq leaveq splitlobby y yes n no explain)
   @admin_commands ~w(broadcast)
 
-  def is_coordinator_command?(command) do
+  def coordinator_command?(command) do
     # The list of allowed commands are now defined in this file
     # They used to be defined in consul_server.ex under @coordinator_bot variable
     Enum.member?(@always_allow, command) || Enum.member?(@mod_allow, command)
@@ -22,9 +31,6 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
   @spec allow_command?(map(), map()) :: boolean()
   defp allow_command?(%{senderid: senderid} = cmd, state) do
     client = Client.get_client_by_id(senderid)
-    user = Account.get_user_by_id(senderid)
-
-    is_admin = Enum.member?(user.roles, "Admin")
 
     cond do
       client == nil ->
@@ -37,15 +43,15 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
         true
 
       # Allow all commands for Admins
-      is_admin ->
+      Auth.admin?(senderid) ->
         true
 
       # Allow all except Admin only commands for moderators
-      CacheUser.is_moderator?(user) and not Enum.member?(@admin_commands, cmd.command) ->
+      Auth.moderator?(senderid) and not Enum.member?(@admin_commands, cmd.command) ->
         true
 
       not Enum.member?(@always_allow ++ @forward_to_consul, cmd.command) ->
-        CacheUser.send_direct_message(
+        Chat.send_direct_message(
           state.userid,
           cmd.senderid,
           "No command of name '#{cmd.command}'"
@@ -62,10 +68,12 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
   def handle_command(cmd, state) do
     cond do
       Enum.member?(@forward_to_consul, cmd.command) ->
-        client = Client.get_client_by_id(cmd.senderid)
+        case Client.get_client_by_id(cmd.senderid) do
+          %{lobby_id: lobby_id} when not is_nil(lobby_id) ->
+            Coordinator.send_consul(lobby_id, cmd)
 
-        if client.lobby_id do
-          Coordinator.send_consul(client.lobby_id, cmd)
+          _other ->
+            :ok
         end
 
         state
@@ -81,11 +89,11 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
   # Public commands
   @spec do_handle(map(), map()) :: map()
   defp do_handle(%{command: "help", senderid: senderid, remaining: remaining} = cmd, state) do
-    user = CacheUser.get_user_by_id(senderid)
     host_id = Map.get(cmd, :host_id, nil)
 
     messages =
-      CoordinatorLib.help(user, host_id == senderid, remaining)
+      Account.get_user(senderid)
+      |> CoordinatorLib.help(host_id == senderid, remaining)
       |> String.split("\n")
 
     say_command(cmd)
@@ -93,35 +101,8 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
     state
   end
 
-  defp do_handle(%{command: "party", senderid: senderid} = _cmd, state) do
-    client = Account.get_client_by_id(senderid)
-
-    {:ok, code} =
-      Account.create_code(%{
-        value: ExULID.ULID.generate(),
-        purpose: "one_time_login",
-        expires: Timex.now() |> Timex.shift(minutes: 5),
-        user_id: senderid,
-        metadata: %{
-          ip: client.ip,
-          redirect: "/teiserver/account/parties"
-        }
-      })
-
-    host = Application.get_env(:teiserver, TeiserverWeb.Endpoint)[:url][:host]
-    url = "https://#{host}/one_time_login/#{code.value}"
-
-    Coordinator.send_to_user(senderid, [
-      "To access parties please use this link - #{url}",
-      "You can use the $explain command to see how balance is being calculated and why you are/are not being teamed with your party",
-      "We are working on handling it within the new client and protocol, the website is only a temporary measure."
-    ])
-
-    state
-  end
-
   defp do_handle(%{command: "whoami", senderid: senderid} = _cmd, state) do
-    sender = CacheUser.get_user_by_id(senderid)
+    sender = Account.get_user_by_id(senderid)
     stats = Account.get_user_stat_data(senderid)
 
     # Hours should be rounded down to make it more
@@ -142,7 +123,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
           [] ->
             "You currently have no accolades"
 
-          _ ->
+          _keys ->
             badge_types =
               Account.list_badge_types(search: [id_list: Map.keys(accolades)])
               |> Map.new(fn bt -> {bt.id, bt} end)
@@ -159,7 +140,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
       Account.list_ratings(
         search: [
           user_id: sender.id,
-          season: Teiserver.Game.MatchRatingLib.active_season()
+          season: MatchRatingLib.active_season()
         ],
         preload: [:rating_type]
       )
@@ -192,21 +173,21 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
       |> List.flatten()
       |> Enum.reject(fn l -> l == nil end)
 
-    CacheUser.send_direct_message(state.userid, senderid, msg)
+    Chat.send_direct_message(state.userid, senderid, msg)
     state
   end
 
   defp do_handle(%{command: "whois", senderid: senderid, remaining: remaining} = _cmd, state) do
-    case CacheUser.get_user_by_name(remaining) do
+    case Account.get_user_by_name(remaining) do
       nil ->
-        CacheUser.send_direct_message(
+        Chat.send_direct_message(
           state.userid,
           senderid,
           "Unable to find a user with that name"
         )
 
       user ->
-        sender = CacheUser.get_user_by_id(senderid)
+        sender = Account.get_user_by_id(senderid)
         stats = Account.get_user_stat_data(user.id)
 
         previous_names =
@@ -245,7 +226,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
           Account.list_ratings(
             search: [
               user_id: user.id,
-              season: Teiserver.Game.MatchRatingLib.active_season()
+              season: MatchRatingLib.active_season()
             ],
             preload: [:rating_type]
           )
@@ -276,10 +257,10 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
         ]
 
         mod_parts =
-          if CacheUser.is_moderator?(sender) do
+          if Auth.moderator?(sender) do
             # player_hours = Map.get(stats, "player_minutes", 0)/60 |> round
             # spectator_hours = Map.get(stats, "spectator_minutes", 0)/60 |> round
-            # rank_time = CacheUser.rank_time(user.id)
+            # rank_time = Login.rank_time(user.id)
 
             smurfs =
               Account.smurf_search(user)
@@ -293,7 +274,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
             smurf_string =
               case smurfs do
                 [] -> "No smurfs found"
-                _ -> "Found smurfs named: #{Enum.join(smurfs, ", ")}"
+                _list -> "Found smurfs named: #{Enum.join(smurfs, ", ")}"
               end
 
             accolades_string =
@@ -304,7 +285,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
                   [] ->
                     "They currently have no accolades"
 
-                  _ ->
+                  _keys ->
                     badge_types =
                       Account.list_badge_types(search: [id_list: Map.keys(accolades)])
                       |> Map.new(fn bt -> {bt.id, bt} end)
@@ -333,7 +314,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
           |> List.flatten()
           |> Enum.reject(fn l -> l == nil end)
 
-        CacheUser.send_direct_message(state.userid, senderid, msg)
+        Chat.send_direct_message(state.userid, senderid, msg)
     end
 
     state
@@ -349,41 +330,16 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
     messages =
       CodeOfConductData.flat_data()
       |> Enum.filter(fn {_key, value} ->
-        String.contains?(value |> String.downcase(), search_term)
+        value |> String.downcase() |> String.contains?(search_term)
       end)
       |> Enum.map(fn {key, value} ->
         "#{key} - #{value}"
       end)
 
     if Enum.empty?(messages) do
-      CacheUser.send_direct_message(state.userid, senderid, "No matches for '#{remaining}'")
+      Chat.send_direct_message(state.userid, senderid, "No matches for '#{remaining}'")
     else
-      CacheUser.send_direct_message(state.userid, senderid, messages)
-    end
-
-    state
-  end
-
-  defp do_handle(%{command: "discord", senderid: senderid} = _cmd, state) do
-    sender = CacheUser.get_user_by_id(senderid)
-
-    if sender.discord_id != nil do
-      CacheUser.send_direct_message(
-        state.userid,
-        senderid,
-        "You already have a discord account linked; the discord link is: #{Application.get_env(:teiserver, Teiserver)[:discord]}"
-      )
-    else
-      code = (:rand.uniform(899_999) + 100_000) |> to_string()
-      Teiserver.cache_put(:discord_bridge_account_codes, senderid, code)
-
-      CacheUser.send_direct_message(state.userid, senderid, [
-        @splitter,
-        "To link your discord account, send a private message to Teiserver Bot on the BAR discord with the message:",
-        "$discord #{senderid}-#{code}",
-        "This code will expire after 5 minutes",
-        "The discord link is: #{Application.get_env(:teiserver, Teiserver)[:discord]}"
-      ])
+      Chat.send_direct_message(state.userid, senderid, messages)
     end
 
     state
@@ -393,7 +349,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
     do: do_handle(%{cmd | command: "mute"}, state)
 
   defp do_handle(%{command: "mute", senderid: senderid, remaining: remaining} = _cmd, state) do
-    case CacheUser.get_user_by_name(remaining) do
+    case Account.get_user_by_name(remaining) do
       nil ->
         Coordinator.send_to_user(
           senderid,
@@ -401,11 +357,11 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
         )
 
       user ->
-        if CacheUser.is_moderator?(user) do
-          Coordinator.send_to_user(senderid, "You cannot block moderators.")
+        if Auth.admin?(user) or Auth.moderator?(user) do
+          Coordinator.send_to_user(senderid, "You cannot mute this user.")
         else
           case Account.ignore_user(senderid, user.id) do
-            {:ok, _} ->
+            {:ok, _result} ->
               Coordinator.send_to_user(
                 senderid,
                 "#{user.name} is now ignored, you can unmute them with the $unignore command or via the account section of the server website."
@@ -427,7 +383,7 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
     do: do_handle(%{cmd | command: "unmute"}, state)
 
   defp do_handle(%{command: "unmute", senderid: senderid, remaining: remaining} = _cmd, state) do
-    case CacheUser.get_user_by_name(remaining) do
+    case Account.get_user_by_name(remaining) do
       nil ->
         Coordinator.send_to_user(
           senderid,
@@ -453,9 +409,9 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
     end)
     |> Enum.uniq()
     |> Enum.reduce(nil, fn target, party_id ->
-      case CacheUser.get_userid(target) do
+      case Account.get_userid_from_name(target) do
         nil ->
-          CacheUser.send_direct_message(
+          Chat.send_direct_message(
             state.userid,
             senderid,
             "Unable to find a user '#{target}'"
@@ -494,16 +450,18 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
     end)
     |> Enum.uniq()
     |> Enum.each(fn target ->
-      case CacheUser.get_userid(target) do
+      case Account.get_userid_from_name(target) do
         nil ->
           :ok
 
         target_id ->
-          client = Account.get_client_by_id(target_id)
+          case Account.get_client_by_id(target_id) do
+            %{party_id: party_id} when not is_nil(party_id) ->
+              Account.leave_party(party_id, target_id)
+              Account.move_client_to_party(target_id, nil)
 
-          if client.party_id do
-            Account.leave_party(client.party_id, target_id)
-            Account.move_client_to_party(target_id, nil)
+            _other ->
+              :ok
           end
       end
     end)
@@ -513,23 +471,54 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
 
   defp do_handle(%{command: "website", senderid: senderid} = _cmd, state) do
     client = Client.get_client_by_id(senderid)
-
-    {:ok, code} =
-      Account.create_code(%{
-        value: ExULID.ULID.generate(),
-        purpose: "one_time_login",
-        expires: Timex.now() |> Timex.shift(minutes: 5),
-        user_id: senderid,
-        metadata: %{ip: client.ip}
-      })
+    sender = Account.get_user(senderid)
 
     host = Application.get_env(:teiserver, TeiserverWeb.Endpoint)[:url][:host]
-    url = "https://#{host}/one_time_login/#{code.value}"
 
-    Coordinator.send_to_user(
-      senderid,
-      "Your one-time login link is #{url} it will expire in 5 minutes and must be accessed from the same IP you are accessing the game."
-    )
+    {allowed?, reason} =
+      cond do
+        not Auth.mfa_required?() ->
+          {true, nil}
+
+        Auth.has_active_mfa?(senderid) ->
+          {false,
+           "You have MFA activated and cannot use one time links, please manually login to the site at https://#{host}"}
+
+        Auth.contains_mfa_role?(sender.roles) ->
+          {false,
+           "Your role contains one or more privileged roles, you will need to manually login to the site at https://#{host}"}
+
+        true ->
+          {true, nil}
+      end
+
+    if allowed? do
+      {:ok, code} =
+        Account.create_code(%{
+          value: ULID.generate(),
+          purpose: "one_time_login",
+          expires: DateTime.shift(DateTime.utc_now(), minute: 5),
+          user_id: senderid,
+          metadata: %{ip: client.ip}
+        })
+
+      url = "https://#{host}/one_time_login/#{code.value}"
+
+      Coordinator.send_to_user(
+        senderid,
+        "Your one-time login link is #{url} it will expire in 5 minutes and must be accessed from the same IP you are accessing the game."
+      )
+    else
+      Coordinator.send_to_user(senderid, reason)
+    end
+
+    state
+  end
+
+  defp do_handle(%{command: "modme", senderid: sender_id} = _cmd, state) do
+    if Auth.moderator?(sender_id) do
+      Client.set_moderator_bit(sender_id, true)
+    end
 
     state
   end
@@ -548,8 +537,13 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
   end
 
   # Moderator commands
+  defp do_handle(%{command: "unmodme", senderid: sender_id} = _cmd, state) do
+    Client.set_moderator_bit(sender_id, false)
+    state
+  end
+
   defp do_handle(%{command: command, senderid: senderid} = _cmd, state) do
-    CacheUser.send_direct_message(
+    Chat.send_direct_message(
       state.userid,
       senderid,
       "I don't have a handler for the command '#{command}'"
@@ -574,5 +568,5 @@ defmodule Teiserver.Coordinator.CoordinatorCommands do
     Lobby.say(senderid, message, lobby_id)
   end
 
-  defp say_command(_), do: :ok
+  defp say_command(_cmd), do: :ok
 end

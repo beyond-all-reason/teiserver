@@ -1,6 +1,7 @@
 defmodule Teiserver.Logging.GraphMinuteLogsTask do
   @moduledoc false
-  alias Teiserver.Helper.{NumberHelper, TimexHelper}
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Helper.NumberHelper
 
   @spec perform_players(list, non_neg_integer()) :: list()
   def perform_players(logs, chunk_size) do
@@ -247,7 +248,9 @@ defmodule Teiserver.Logging.GraphMinuteLogsTask do
   def perform_axis_key(logs, chunk_size) do
     logs
     |> Enum.chunk_every(chunk_size)
-    |> Enum.map(fn [log | _] -> log.timestamp |> TimexHelper.date_to_str(format: :ymd_hms) end)
+    |> Enum.map(fn [log | _rest] ->
+      log.timestamp |> DateHelper.date_to_str(format: :ymd_hms)
+    end)
   end
 
   def get_raw_player_count(logs, chunk_size) do

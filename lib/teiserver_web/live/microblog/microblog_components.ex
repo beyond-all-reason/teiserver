@@ -1,7 +1,8 @@
 defmodule TeiserverWeb.MicroblogComponents do
   @moduledoc false
+
+  alias Teiserver.Helper.DateHelper
   use TeiserverWeb, :component
-  alias Teiserver.Helper.TimexHelper
   import TeiserverWeb.NavComponents, only: [sub_menu_button: 1]
 
   @doc """
@@ -35,7 +36,7 @@ defmodule TeiserverWeb.MicroblogComponents do
       </.sub_menu_button>
 
       <.sub_menu_button
-        :if={allow?(@current_user, "Blog helper")}
+        :if={allow?(@current_user, "Contributor")}
         bsname={@view_colour}
         icon={Teiserver.Microblog.PostLib.icon()}
         active={@active == "posts"}
@@ -87,7 +88,7 @@ defmodule TeiserverWeb.MicroblogComponents do
       </div>
 
       <h4>
-        {Map.get(@post, :title, "")} - {TimexHelper.date_to_str(Timex.now(), :hms_or_ymd)}
+        {Map.get(@post, :title, "")} - {DateHelper.date_to_str(DateTime.utc_now(), :hms_or_ymd)}
       </h4>
       {Map.get(@post, :contents, "")
       |> String.split("\n\n")
@@ -114,7 +115,7 @@ defmodule TeiserverWeb.MicroblogComponents do
       </div>
 
       <h4>
-        {Map.get(@post, :title, "")} - {TimexHelper.date_to_str(Timex.now(), :hms_or_ymd)}
+        {Map.get(@post, :title, "")} - {DateHelper.date_to_str(DateTime.utc_now(), :hms_or_ymd)}
       </h4>
       {Map.get(@post, :contents, "") |> MDEx.to_html!() |> Phoenix.HTML.raw()}
       <br />
@@ -166,7 +167,7 @@ defmodule TeiserverWeb.MicroblogComponents do
       if assigns[:post].poll_result_cache do
         assigns[:post].poll_result_cache
         |> Enum.to_list()
-        |> Enum.sort_by(fn {_, v} -> v end, &>=/2)
+        |> Enum.sort_by(fn {_choice, v} -> v end, &>=/2)
       else
         assigns[:post].poll_choices
         |> Enum.map(fn v -> {v, 0} end)

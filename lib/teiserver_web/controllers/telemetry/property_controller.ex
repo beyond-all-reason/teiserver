@@ -1,7 +1,10 @@
 defmodule TeiserverWeb.Telemetry.PropertyController do
-  use TeiserverWeb, :controller
+  alias Teiserver.Helper.DateHelper
   alias Teiserver.Telemetry
-  alias Teiserver.Telemetry.{AnonPropertyQueries, UserPropertyQueries, ExportPropertiesTask}
+  alias Teiserver.Telemetry.AnonPropertyQueries
+  alias Teiserver.Telemetry.ExportPropertiesTask
+  alias Teiserver.Telemetry.UserPropertyQueries
+  use TeiserverWeb, :controller
   require Logger
 
   plug(AssignPlug,
@@ -10,9 +13,10 @@ defmodule TeiserverWeb.Telemetry.PropertyController do
   )
 
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Auth.Server,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(:add_breadcrumb, name: "Telemetry", url: "/telemetry")
 
@@ -27,8 +31,8 @@ defmodule TeiserverWeb.Telemetry.PropertyController do
 
     between =
       case timeframe do
-        "day" -> {Timex.now() |> Timex.shift(days: -1), Timex.now()}
-        "week" -> {Timex.now() |> Timex.shift(days: -7), Timex.now()}
+        "day" -> {DateTime.shift(DateTime.utc_now(), day: -1), DateTime.utc_now()}
+        "week" -> {DateTime.shift(DateTime.utc_now(), day: -7), DateTime.utc_now()}
       end
 
     args = [
@@ -58,19 +62,27 @@ defmodule TeiserverWeb.Telemetry.PropertyController do
 
     start_datetime =
       case timeframe do
-        "Today" -> Timex.today() |> Timex.to_datetime()
-        "Yesterday" -> Timex.today() |> Timex.to_datetime() |> Timex.shift(days: -1)
-        "7 days" -> Timex.now() |> Timex.shift(days: -7)
-        "14 days" -> Timex.now() |> Timex.shift(days: -14)
-        "31 days" -> Timex.now() |> Timex.shift(days: -31)
-        _ -> Timex.now() |> Timex.shift(days: -7)
+        "Today" -> DateHelper.to_datetime(Date.utc_today())
+        "Yesterday" -> Date.utc_today() |> DateHelper.to_datetime() |> DateTime.shift(day: -1)
+        "7 days" -> DateTime.shift(DateTime.utc_now(), day: -7)
+        "14 days" -> DateTime.shift(DateTime.utc_now(), day: -14)
+        "31 days" -> DateTime.shift(DateTime.utc_now(), day: -31)
+        _other -> DateTime.shift(DateTime.utc_now(), day: -7)
       end
 
     user_data =
-      UserPropertyQueries.get_aggregate_detail(property_type_id, start_datetime, Timex.now())
+      UserPropertyQueries.get_aggregate_detail(
+        property_type_id,
+        start_datetime,
+        DateTime.utc_now()
+      )
 
     anon_data =
-      AnonPropertyQueries.get_aggregate_detail(property_type_id, start_datetime, Timex.now())
+      AnonPropertyQueries.get_aggregate_detail(
+        property_type_id,
+        start_datetime,
+        DateTime.utc_now()
+      )
 
     combined_values =
       (Map.keys(user_data) ++ Map.keys(anon_data))

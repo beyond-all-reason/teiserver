@@ -30,25 +30,24 @@
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(TeiserverWeb.Logging.AggregateViewLogView, "section_menu.html",
-          conn: @conn,
-          permissions: @current_user.permissions,
-          active: "index"
-        )}
+        <TeiserverWeb.Components.Logging.AggregateViewLogComponents.section_menu
+          active="show"
+          colour={bsname}
+        />
 
         <hr />
 
         <div class="row mt-3">
           <div class="col-md-12">
             <h3>
-              Aggregate log view: {Timex.format!(@log.date, "{0D}/{0M}/{YYYY}, {WDfull}")}
+              Aggregate log view: {Calendar.strftime(@log.date, "%d/%m/%Y, %A")}
             </h3>
             <br /><br />
 
             <ul class="nav nav-tabs" role="tablist" id="the_tabs">
               <li class="nav-item">
                 <a href="#details_tab" role="tab" class="nav-link" data-bs-toggle="tab">
-                  {central_component("icon", icon: icon())} Details
+                  <Fontawesome.icon icon={icon()} style="regular" /> Details
                 </a>
               </li>
 

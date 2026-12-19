@@ -1,14 +1,19 @@
 defmodule Teiserver.Logging.Tasks.PersistMatchDayTask do
-  use Oban.Worker, queue: :teiserver
-  alias Teiserver.{Logging, Battle}
+  @moduledoc false
+  alias Teiserver.Battle
   alias Teiserver.Battle.Tasks.BreakdownMatchDataTask
-
+  alias Teiserver.Logging
+  alias Teiserver.Logging.MatchDayLog
+  alias Teiserver.Logging.Tasks.PersistMatchDayTask
   alias Teiserver.Repo
+
+  use Oban.Worker, queue: :teiserver
+
   import Ecto.Query, warn: false
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
-  def perform(_) do
+  def perform(_job) do
     last_date = Logging.get_last_match_day_log()
 
     date =
@@ -18,37 +23,40 @@ defmodule Teiserver.Logging.Tasks.PersistMatchDayTask do
             nil
 
           [match] ->
-            Timex.to_date(match.inserted_at)
+            NaiveDateTime.to_date(match.inserted_at)
         end
       else
         last_date
-        |> Timex.shift(days: 1)
+        |> Date.add(1)
       end
 
-    cond do
-      date == nil ->
-        :ok
+    maybe_run(date)
+  end
 
-      Timex.compare(date, Timex.today()) == -1 ->
-        run(date)
+  # This used to be part of the perform function but dialyzer was erroring
+  # on it so it was moved to a function here which resolved the issue.
+  defp maybe_run(nil), do: :ok
 
-        new_date = Timex.shift(date, days: 1)
+  defp maybe_run(date) do
+    if Date.compare(date, Date.utc_today()) == :lt do
+      run(date)
 
-        if Timex.compare(new_date, Timex.today()) == -1 do
-          %{}
-          |> Teiserver.Logging.Tasks.PersistMatchDayTask.new()
-          |> Oban.insert()
-        end
+      new_date = Date.add(date, 1)
 
-        :ok
+      if Date.compare(new_date, Date.utc_today()) == :lt do
+        %{}
+        |> PersistMatchDayTask.new()
+        |> Oban.insert()
+      end
 
-      true ->
-        :ok
+      :ok
+    else
+      :ok
     end
   end
 
   # To re-run yesterday's data
-  # Teiserver.Logging.Tasks.PersistMatchDayTask.run(Timex.today |> Timex.shift(days: -1))
+  # Teiserver.Logging.Tasks.PersistMatchDayTask.run(Date.add(Date.utc_today(), -1))
 
   @spec run(Date.t()) :: :ok
   def run(date) do
@@ -70,8 +78,8 @@ defmodule Teiserver.Logging.Tasks.PersistMatchDayTask do
 
     # Delete old log if it exists
     delete_query =
-      from logs in Teiserver.Logging.MatchDayLog,
-        where: logs.date == ^(date |> Timex.to_date())
+      from logs in MatchDayLog,
+        where: logs.date == ^date
 
     Repo.delete_all(delete_query)
 

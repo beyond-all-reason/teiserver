@@ -39,6 +39,14 @@ config :teiserver,
   blog_upload_extensions:
     System.get_env("TEI_BLOG_UPLOAD_EXTENSIONS", ".jpg .jpeg .png") |> String.split(" ")
 
+# This allows us to default to certain values for dev, test and prod but also
+# allow easily overriding them at startup in this runtime.exs
+default_mfa_requirement =
+  Application.get_env(:teiserver, Teiserver)[:require_mfa_for_privileged_roles]
+
+default_hailstorm =
+  Application.get_env(:teiserver, Teiserver)[:hailstorm]
+
 config :teiserver, Teiserver,
   game_name: "Beyond All Reason",
   game_name_short: "BAR",
@@ -51,8 +59,11 @@ config :teiserver, Teiserver,
   enable_benchmark: false,
   node_name: Teiserver.ConfigHelpers.get_env("TEI_NODE_NAME", "local"),
   enable_managed_lobbies: true,
+  require_mfa_for_privileged_roles:
+    Teiserver.ConfigHelpers.get_env("TEI_MFA_REQUIRED", default_mfa_requirement, :bool),
   user_agreement:
-    "A verification code has been sent to your email address. Please read our terms of service at https://#{domain_name}/privacy_policy and the code of conduct at https://www.beyondallreason.info/code-of-conduct. Then enter your six digit code below if you agree to the terms."
+    "A verification code has been sent to your email address. Please read our terms of service at https://www.beyondallreason.info/privacy and the code of conduct at https://www.beyondallreason.info/code-of-conduct. Then enter your six digit code below if you agree to the terms.",
+  hailstorm: Teiserver.ConfigHelpers.get_env("TEI_HAILSTORM_ENABLED", default_hailstorm, :bool)
 
 repo_env = Application.get_env(:teiserver, Teiserver.Repo)
 
@@ -68,7 +79,7 @@ config :teiserver, Teiserver.Repo,
 
 check_origin =
   if Teiserver.ConfigHelpers.get_env("TEI_SHOULD_CHECK_ORIGIN", false, :bool) do
-    :conn
+    ["//#{domain_name}"]
   else
     false
   end
@@ -93,10 +104,6 @@ config :teiserver, TeiserverWeb.Endpoint,
       "TEI_HTTP_SECRET_KEY_BASE",
       endpoint_defaults[:secret_key_base]
     )
-
-spring_listeners =
-  Application.get_env(:teiserver, Teiserver.SpringTcpServer)
-  |> Keyword.fetch!(:listeners)
 
 tei_defaults = Application.get_env(:teiserver, Teiserver)
 
@@ -148,18 +155,18 @@ if use_tls? do
   config :teiserver, Teiserver.SpringTcpServer, listeners: spring_listeners
 
   if Keyword.get(endpoint_defaults, :https) do
+    default_port = Application.get_env(:teiserver, TeiserverWeb.Endpoint)[:https][:port]
+
     config :teiserver, TeiserverWeb.Endpoint,
       force_ssl: [hsts: true],
       root: ".",
       cache_static_manifest: "priv/static/cache_manifest.json",
       server: true,
-      https:
-        Keyword.merge(
-          cert_opts,
-          # dhfile is not supported for tls 1.3
-          # https://www.erlang.org/doc/man/ssl.html#type-dh_file
-          dhfile: Teiserver.ConfigHelpers.get_env("TEI_TLS_DH_FILE_PATH", "/etc/ssl/dhparam.pem")
-        )
+      https: [
+        port: Teiserver.ConfigHelpers.get_env("TEI_HTTPS_PORT", default_port, :int),
+        keyfile: cert_opts[:keyfile],
+        certfile: cert_opts[:certfile]
+      ]
   end
 else
   config :teiserver, Teiserver.SpringTcpServer,
@@ -167,6 +174,16 @@ else
 
   config :teiserver, TeiserverWeb.Endpoint, https: nil
 end
+
+spring_defaults = Application.get_env(:teiserver, Teiserver.SpringTcpServer, false)
+
+config :teiserver, Teiserver.SpringTcpServer,
+  disable_startup:
+    Teiserver.ConfigHelpers.get_env(
+      "TEI_SPRING_IS_DISABLED",
+      spring_defaults[:disable_startup],
+      :bool
+    )
 
 config :teiserver, Teiserver.Account.Guardian,
   issuer: Teiserver.ConfigHelpers.get_env("TEI_GUARDIAN_ISSUER", "teiserver"),
@@ -183,30 +200,49 @@ config :teiserver, Teiserver.OAuth,
     Teiserver.ConfigHelpers.get_env("TEI_OAUTH_ISSUER", nil) ||
       Application.get_env(:teiserver, Teiserver.OAuth)[:issuer] || "https://#{domain_name}"
 
+config :teiserver, Teiserver.Steam,
+  api_key:
+    Teiserver.ConfigHelpers.get_env(
+      "TEI_STEAM_API_KEY",
+      Application.get_env(:teiserver, Teiserver.Steam)[:api_key]
+    ),
+  app_id:
+    Teiserver.ConfigHelpers.get_env(
+      "TEI_STEAM_APP_ID",
+      Application.get_env(:teiserver, Teiserver.Steam)[:app_id],
+      :int
+    ),
+  identity:
+    Teiserver.ConfigHelpers.get_env(
+      "TEI_STEAM_IDENTITY",
+      Application.get_env(:teiserver, Teiserver.Steam)[:identity]
+    )
+
 if Teiserver.ConfigHelpers.get_env("TEI_ENABLE_EMAIL_INTEGRATION", false, :bool) do
+  default_config = Application.get_env(:teiserver, Teiserver.Mailer)
+
   config :teiserver, Teiserver.Mailer,
-    adapter: Bamboo.SMTPAdapter,
+    # don't override the test adapter
+    adapter: default_config[:adapter] || Swoosh.Adapters.SMTP,
     contact_address:
       Teiserver.ConfigHelpers.get_env("TEI_CONTACT_EMAIL_ADDRESS", "info@#{domain_name}"),
     noreply_name: "Beyond All Reason",
     noreply_address:
       Teiserver.ConfigHelpers.get_env("TEI_NOREPLY_EMAIL_ADDRESS", "noreply@#{domain_name}"),
-    server: Teiserver.ConfigHelpers.get_env("TEI_SMTP_SERVER"),
-    hostname: Teiserver.ConfigHelpers.get_env("TEI_SMTP_HOSTNAME"),
-    # port: 1025,
+    relay: Teiserver.ConfigHelpers.get_env("TEI_SMTP_SERVER"),
     port: Teiserver.ConfigHelpers.get_env("TEI_SMTP_PORT", "587", :int),
     username: Teiserver.ConfigHelpers.get_env("TEI_SMTP_USERNAME"),
     password: Teiserver.ConfigHelpers.get_env("TEI_SMTP_PASSWORD"),
-    # tls: :if_available, # can be `:always` or `:never`
     # can be `:always` or `:never`
     tls: :always,
-    tls_verify:
-      if(Teiserver.ConfigHelpers.get_env("TEI_SMTP_TLS_VERIFY", true, :bool),
-        do: :verify_peer,
-        else: :verify_none
-      ),
-    # or {":system", ALLOWED_TLS_VERSIONS"} w/ comma seprated values (e.g. "tlsv1.1,tlsv1.2")
-    allowed_tls_versions: [:"tlsv1.2"],
+    tls_options: [
+      verify:
+        if(Teiserver.ConfigHelpers.get_env("TEI_SMTP_TLS_VERIFY", true, :bool),
+          do: :verify_peer,
+          else: :verify_none
+        ),
+      versions: [:"tlsv1.2"]
+    ],
     # can be `true`
     no_mx_lookups: false,
     # auth: :if_available # can be `always`. If your smtp relay requires authentication set it to `always`.
@@ -215,10 +251,13 @@ end
 
 log_root_path = Teiserver.ConfigHelpers.get_env("TEI_LOG_ROOT_PATH", "/tmp/teiserver")
 
+case System.get_env("TEI_LOG_LEVEL") do
+  nil -> nil
+  val -> config :logger, :level, String.to_existing_atom(val)
+end
+
 config :logger, :error_log, path: "#{log_root_path}/error.log"
-
 config :logger, :notice_log, path: "#{log_root_path}/notice.log"
-
 config :logger, :info_log, path: "#{log_root_path}/info.log"
 
 enable_discord_bridge =
@@ -235,7 +274,6 @@ if enable_discord_bridge do
       :guild_messages,
       :guild_message_reactions,
       :direct_messages,
-      :message_content,
       :direct_message_reactions
     ],
     log_full_events: true,
@@ -248,5 +286,9 @@ if enable_discord_bridge do
     bot_name: Teiserver.ConfigHelpers.get_env("TEI_DISCORD_BOT_NAME")
 end
 
+# If we are running the server locally this will conflict, this allows us to test
+# if it is already defined, if not then it will set it to a new value as a default
+monitoring_port = Application.get_env(:teiserver, TeiserverWeb.Monitoring)[:port] || 4001
+
 config :teiserver, TeiserverWeb.Monitoring,
-  port: Teiserver.ConfigHelpers.get_env("TEI_METRICS_SERVER_PORT", 4001, :int)
+  port: Teiserver.ConfigHelpers.get_env("TEI_METRICS_SERVER_PORT", monitoring_port, :int)

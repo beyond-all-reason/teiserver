@@ -1,9 +1,17 @@
 defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
   @moduledoc false
-  use Oban.Worker, queue: :teiserver
-  alias Teiserver.{Account, Logging, Battle}
 
+  alias Ecto.Adapters.SQL
+  alias Teiserver.Account
+  alias Teiserver.Battle
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Logging
+  alias Teiserver.Logging.ServerDayLog
+  alias Teiserver.Logging.Tasks.PersistServerDayTask
   alias Teiserver.Repo
+
+  use Oban.Worker, queue: :teiserver
+
   import Ecto.Query, warn: false
 
   @log_keep_days 30
@@ -24,7 +32,8 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
       total: []
     },
 
-    # Used to make calculating the end of day stats easier, this will not appear in the final result
+    # Used to make calculating the end of day stats easier,
+    # this will not appear in the final result
     tmp_reduction: %{
       unique_users: [],
       unique_players: []
@@ -64,15 +73,6 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
       lobby: [],
       menu: [],
       total: []
-    },
-
-    # Per user minute counts for the day as a whole
-    old_minutes_per_user: %{
-      total: %{},
-      player: %{},
-      spectator: %{},
-      lobby: %{},
-      menu: %{}
     }
   }
 
@@ -84,7 +84,8 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
       total: 0
     },
 
-    # Used to make calculating the end of day stats easier, this will not appear in the final result
+    # Used to make calculating the end of day stats easier,
+    # this will not appear in the final result
     tmp_reduction: %{
       unique_users: [],
       unique_players: []
@@ -124,40 +125,31 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
       lobby: 0,
       menu: 0,
       total: 0
-    },
-
-    # Per user minute counts for the day as a whole
-    old_minutes_per_user: %{
-      total: %{},
-      player: %{},
-      spectator: %{},
-      lobby: %{},
-      menu: %{}
     }
   }
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
-  def perform(_) do
+  def perform(_job) do
     last_date = Logging.get_last_server_day_log()
 
     date =
       if last_date == nil do
         Logging.get_first_telemetry_minute_datetime()
-        |> Timex.to_date()
+        |> DateTime.to_date()
       else
         last_date
-        |> Timex.shift(days: 1)
+        |> Date.add(1)
       end
 
-    if Timex.compare(date, Timex.today()) == -1 do
+    if Date.compare(date, Date.utc_today()) == :lt do
       run(date, cleanup: true)
 
-      new_date = Timex.shift(date, days: 1)
+      new_date = Date.add(date, 1)
 
-      if Timex.compare(new_date, Timex.today()) == -1 do
+      if Date.compare(new_date, Date.utc_today()) == :lt do
         %{}
-        |> Teiserver.Logging.Tasks.PersistServerDayTask.new()
+        |> PersistServerDayTask.new()
         |> Oban.insert()
       end
     end
@@ -183,8 +175,8 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
 
     # Delete old log if it exists
     delete_query =
-      from logs in Teiserver.Logging.ServerDayLog,
-        where: logs.date == ^(date |> Timex.to_date())
+      from logs in ServerDayLog,
+        where: logs.date == ^date
 
     Repo.delete_all(delete_query)
 
@@ -196,8 +188,8 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
     :ok
   end
 
-  def today_so_far() do
-    date = Timex.today()
+  def today_so_far do
+    date = Date.utc_today()
 
     0..@segment_count
     |> Enum.reduce(@empty_log, fn segment_number, segment ->
@@ -224,7 +216,8 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
         total: segment.battles.total ++ [extend.battles.total]
       },
 
-      # Used to make calculating the end of day stats easier, this will not appear in the final result
+      # Used to make calculating the end of day stats easier,
+      # this will not appear in the final result
       tmp_reduction: %{
         unique_users: segment.tmp_reduction.unique_users ++ extend.tmp_reduction.unique_users,
         unique_players:
@@ -265,16 +258,6 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
         lobby: segment.peak_user_counts.lobby ++ [extend.peak_user_counts.lobby],
         menu: segment.peak_user_counts.menu ++ [extend.peak_user_counts.menu],
         total: segment.peak_user_counts.total ++ [extend.peak_user_counts.total]
-      },
-
-      # Per user minute counts for the day as a whole
-      old_minutes_per_user: %{
-        total: add_maps(segment.old_minutes_per_user.total, extend.old_minutes_per_user.total),
-        player: add_maps(segment.old_minutes_per_user.player, extend.old_minutes_per_user.player),
-        spectator:
-          add_maps(segment.old_minutes_per_user.spectator, extend.old_minutes_per_user.spectator),
-        lobby: add_maps(segment.old_minutes_per_user.lobby, extend.old_minutes_per_user.lobby),
-        menu: add_maps(segment.old_minutes_per_user.menu, extend.old_minutes_per_user.menu)
       }
     }
   end
@@ -285,43 +268,6 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
   defp calculate_segment_parts(logs) do
     count = Enum.count(logs)
 
-    empty_user_maps = %{
-      total: %{},
-      player: %{},
-      spectator: %{},
-      lobby: %{},
-      menu: %{}
-    }
-
-    user_maps =
-      logs
-      |> Enum.reduce(empty_user_maps, fn log, acc ->
-        %{
-          total:
-            add_maps(
-              acc.total,
-              Map.new(log["client"]["total"] || [], fn userid -> {userid, 1} end)
-            ),
-          player:
-            add_maps(
-              acc.player,
-              Map.new(log["client"]["player"] || [], fn userid -> {userid, 1} end)
-            ),
-          spectator:
-            add_maps(
-              acc.spectator,
-              Map.new(log["client"]["spectator"] || [], fn userid -> {userid, 1} end)
-            ),
-          lobby:
-            add_maps(
-              acc.lobby,
-              Map.new(log["client"]["lobby"] || [], fn userid -> {userid, 1} end)
-            ),
-          menu:
-            add_maps(acc.menu, Map.new(log["client"]["menu"] || [], fn userid -> {userid, 1} end))
-        }
-      end)
-
     %{
       # Average battle counts per segment
       battles: %{
@@ -330,7 +276,8 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
         total: sum_keys(logs, ~w(battle total)) / count
       },
 
-      # Used to make calculating the end of day stats easier, this will not appear in the final result
+      # Used to make calculating the end of day stats easier,
+      # this will not appear in the final result
       tmp_reduction: %{
         unique_users: concatenate_lists(logs, ~w(client total)),
         unique_players: concatenate_lists(logs, ~w(client player))
@@ -369,31 +316,33 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
         lobby: max_counts(logs, ~w(client lobby)),
         menu: max_counts(logs, ~w(client menu)),
         total: max_counts(logs, ~w(client total))
-      },
-
-      # Per user minute counts for the day as a whole
-      old_minutes_per_user: user_maps
+      }
     }
   end
 
   # Given a day log, calculate the end of day stats
   defp calculate_day_statistics(data, date) do
-    tomorrow = Timex.shift(date, days: 1)
+    tomorrow = Date.add(date, 1)
 
     accounts_created =
       Account.list_users(
         search: [
-          inserted_after: date |> Timex.to_datetime(),
-          inserted_before: tomorrow |> Timex.to_datetime(),
+          inserted_after: DateHelper.to_datetime(date),
+          inserted_before: DateHelper.to_datetime(tomorrow),
           smurf_of: false
         ],
         limit: :infinity
       )
       |> Enum.count()
 
-    # credo:disable-for-next-line Credo.Check.Design.TagTODO
-    # TODO: Calculate number of battles that took place
-    battles = 0
+    # Number of battles that started during the day
+    battles =
+      Battle.count_matches(
+        search: [
+          started_after: DateHelper.to_datetime(date),
+          started_before: DateHelper.to_datetime(tomorrow)
+        ]
+      )
 
     # Calculate peak users across the day
     peak_user_counts =
@@ -418,10 +367,11 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
   @spec get_logs(Date.t(), integer()) :: list()
   defp get_logs(date, segment_number) do
     start_time =
-      Timex.shift(date |> Timex.to_datetime(), minutes: segment_number * @segment_length)
+      DateHelper.to_datetime(date) |> DateTime.shift(minute: segment_number * @segment_length)
 
     end_time =
-      Timex.shift(date |> Timex.to_datetime(), minutes: (segment_number + 1) * @segment_length)
+      DateHelper.to_datetime(date)
+      |> DateTime.shift(minute: (segment_number + 1) * @segment_length)
 
     Logging.list_server_minute_logs(
       search: [
@@ -437,14 +387,15 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
   defp clean_up_logs(date) do
     # Clean up all minute logs older than X days
     before_timestamp =
-      Timex.shift(date, days: -@log_keep_days)
-      |> Timex.to_datetime()
+      date
+      |> Date.add(-@log_keep_days)
+      |> DateHelper.to_datetime()
 
     query = """
           DELETE FROM teiserver_server_minute_logs WHERE timestamp < $1
     """
 
-    Ecto.Adapters.SQL.query!(Repo, query, [before_timestamp])
+    SQL.query!(Repo, query, [before_timestamp])
   end
 
   defp concatenate_lists(items, path) do
@@ -473,12 +424,6 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
     |> Enum.reduce(0, fn row, acc ->
       acc + (get_in(row, path) || 0)
     end)
-  end
-
-  defp add_maps(m1, nil), do: m1
-
-  defp add_maps(m1, m2) do
-    Map.merge(m1, m2, fn _k, v1, v2 -> v1 + v2 end)
   end
 
   @match_blank_acc %{
@@ -510,7 +455,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
 
   @spec get_matches_from_day(Date.t()) :: map()
   defp get_matches_from_day(the_date) do
-    the_date = Timex.to_datetime(the_date)
+    the_date = DateHelper.to_datetime(the_date)
 
     battle_minimum_seconds =
       Application.get_env(:teiserver, Teiserver)[:retention][:battle_minimum_seconds]
@@ -518,13 +463,13 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
     Battle.list_matches(
       search: [
         inserted_after: the_date,
-        inserted_before: Timex.shift(the_date, days: 1),
+        inserted_before: DateTime.shift(the_date, day: 1),
         of_interest: true
       ],
       limit: :infinity
     )
     |> Stream.filter(fn match ->
-      Timex.diff(match.finished, match.started, :second) >= battle_minimum_seconds
+      DateTime.diff(match.finished, match.started, :second) >= battle_minimum_seconds
     end)
     |> Enum.reduce(@match_blank_acc, &add_match/2)
     |> second_pass()
@@ -595,7 +540,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
       )
 
     # Durations
-    duration = Timex.diff(match.finished, match.started, :second)
+    duration = DateTime.diff(match.finished, match.started, :second)
     acc = Map.put(acc, :match_durations, [duration | acc.match_durations])
 
     # Skill
@@ -604,8 +549,8 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
   end
 
   defp add_telemetry(stats, date) do
-    start_date = date |> Timex.to_datetime()
-    end_date = date |> Timex.shift(days: 1) |> Timex.to_datetime()
+    start_date = DateHelper.to_datetime(date)
+    end_date = date |> Date.add(1) |> DateHelper.to_datetime()
 
     complex_client_data = run_event_query("complex", "client", start_date, end_date)
     simple_client_data = run_event_query("simple", "client", start_date, end_date)
@@ -659,7 +604,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
         "#{complexity}_#{section}"
       )
 
-    case Ecto.Adapters.SQL.query(Repo, query, [start_date, end_date]) do
+    case SQL.query(Repo, query, [start_date, end_date]) do
       {:ok, results} ->
         results.rows
         |> Map.new(fn [key, value] -> {key, value} end)
@@ -689,7 +634,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
         complexity
       )
 
-    case Ecto.Adapters.SQL.query(Repo, query, [start_date, end_date]) do
+    case SQL.query(Repo, query, [start_date, end_date]) do
       {:ok, results} ->
         results.rows
         |> Map.new(fn [key, value] -> {key, value} end)
@@ -721,7 +666,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
         complexity
       )
 
-    case Ecto.Adapters.SQL.query(Repo, query, [start_date, end_date]) do
+    case SQL.query(Repo, query, [start_date, end_date]) do
       {:ok, results} ->
         results.rows
         |> Map.new(fn [key, value] -> {key, value} end)
@@ -744,7 +689,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTask do
     """
 
     count_map =
-      case Ecto.Adapters.SQL.query(Repo, query, [start_date, end_date]) do
+      case SQL.query(Repo, query, [start_date, end_date]) do
         {:ok, results} ->
           results.rows
           |> Map.new(fn [key, value] -> {key, value} end)

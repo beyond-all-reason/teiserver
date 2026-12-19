@@ -1,19 +1,22 @@
 defmodule Teiserver.Telemetry.ComplexMatchEventLib do
   @moduledoc false
-  use TeiserverWeb, :library_newform
-  alias Teiserver.Telemetry
-  alias Teiserver.Telemetry.{ComplexMatchEvent, ComplexMatchEventQueries}
+
   alias Phoenix.PubSub
+  alias Teiserver.Account.User
+  alias Teiserver.Telemetry
+  alias Teiserver.Telemetry.ComplexMatchEvent
+  alias Teiserver.Telemetry.ComplexMatchEventQueries
+  use TeiserverWeb, :library_newform
 
   @broadcast_event_types ~w()
 
   @spec colour :: atom
-  def colour(), do: :info2
+  def colour, do: :info2
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-chess-queen"
+  def icon, do: "fa-chess-queen"
 
-  @spec log_complex_match_event(T.userid(), T.match_id(), String, non_neg_integer, map()) ::
+  @spec log_complex_match_event(User.id(), T.match_id(), String, non_neg_integer, map()) ::
           {:error, Ecto.Changeset} | {:ok, ComplexLobbyEvent}
   def log_complex_match_event(userid, match_id, event_type_name, game_time, value) do
     event_type_id = Telemetry.get_or_add_complex_match_event_type(event_type_name)
@@ -25,7 +28,7 @@ defmodule Teiserver.Telemetry.ComplexMatchEventLib do
         match_id: match_id,
         game_time: game_time,
         value: value,
-        timestamp: Timex.now()
+        timestamp: DateTime.utc_now()
       })
 
     case result do
@@ -47,7 +50,7 @@ defmodule Teiserver.Telemetry.ComplexMatchEventLib do
 
         result
 
-      _ ->
+      _error ->
         result
     end
   end

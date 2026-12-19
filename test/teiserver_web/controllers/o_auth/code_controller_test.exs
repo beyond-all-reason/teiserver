@@ -1,8 +1,18 @@
 defmodule TeiserverWeb.OAuth.CodeControllerTest do
-  use TeiserverWeb.ConnCase
-  alias Central.Helpers.GeneralTestLib
+  alias Phoenix.ConnTest
+  alias Teiserver.Account
+  alias Teiserver.Bot
+  alias Teiserver.Helpers.GeneralTestLib
   alias Teiserver.OAuth
   alias Teiserver.OAuthFixtures
+  alias Teiserver.Player
+  alias Teiserver.Steam
+  alias Teiserver.Support.Tachyon
+  alias TeiserverWeb.Endpoint
+
+  use TeiserverWeb.ConnCase
+
+  import Mock
 
   defp get_valid_data(%{app: app, code: code, code_attrs: code_attrs}) do
     %{
@@ -10,12 +20,12 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
       code: code.value,
       redirect_uri: code.redirect_uri,
       client_id: app.uid,
-      code_verifier: code_attrs.verifier
+      code_verifier: code_attrs._verifier
     }
   end
 
   defp setup_conn(_context) do
-    conn = Phoenix.ConnTest.build_conn()
+    conn = ConnTest.build_conn()
     user = GeneralTestLib.make_user()
     {:ok, conn: conn, user: user}
   end
@@ -34,14 +44,14 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
   end
 
   defp setup_code(context) do
-    attrs = OAuthFixtures.code_attrs(context[:user].id, context[:app])
+    attrs = OAuthFixtures.code_attrs(context[:user], context[:app])
     code = OAuthFixtures.create_code(attrs)
 
     %{code: code, code_attrs: attrs}
   end
 
   defp setup_bot(_context) do
-    {:ok, bot} = Teiserver.Bot.create_bot(%{name: "testing_bot"})
+    {:ok, bot} = Bot.create_bot(%{name: "testing_bot"})
     %{bot: bot}
   end
 
@@ -54,6 +64,32 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
   defp setup_token(context) do
     {:ok, token} = OAuth.create_token(context[:user], context[:app], scopes: context[:app].scopes)
     %{token: token}
+  end
+
+  # Steam token exchange
+  defp exchange_data(app, overrides \\ %{}) do
+    Map.merge(
+      %{
+        client_id: app.uid,
+        grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+        scope: "tachyon.lobby",
+        requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        subject_token_type: "urn:tachyon:oauth:token-type:steam_session_ticket",
+        subject_token: "1234567890abcde"
+      },
+      overrides
+    )
+  end
+
+  defp steam_mock(steam_id, overrides \\ []) do
+    Keyword.merge(
+      [
+        authenticate_ticket: fn _ticket -> {:ok, steam_id} end,
+        check_app_ownership: fn _steam_id -> :ok end,
+        get_persona_name: fn _steam_id -> {:ok, "SteamUser"} end
+      ],
+      overrides
+    )
   end
 
   describe "exchange code for token" do
@@ -97,6 +133,52 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
 
       json_resp = json_response(resp, 200)
       assert is_binary(json_resp["access_token"]), "has access_token"
+    end
+
+    test "can use a client secret instead of PKCE", ctx do
+      app =
+        OAuthFixtures.app_attrs(ctx[:user].id)
+        |> Map.put(:confidential?, true)
+        |> OAuthFixtures.create_app()
+
+      code =
+        OAuthFixtures.code_attrs(ctx[:user], app)
+        |> Map.drop([:challenge, :challenge_method])
+        |> OAuthFixtures.create_code()
+
+      data = %{
+        grant_type: "authorization_code",
+        code: code.value,
+        redirect_uri: code.redirect_uri,
+        client_id: app.uid,
+        client_secret: app.plain_text_secret
+      }
+
+      resp = post(ctx[:conn], ~p"/oauth/token", data) |> json_response(200)
+      assert resp["token_type"] == "Bearer", "bearer token type"
+    end
+
+    test "must use client secret for confidential clients", ctx do
+      app =
+        OAuthFixtures.app_attrs(ctx[:user].id)
+        |> Map.put(:confidential?, true)
+        |> OAuthFixtures.create_app()
+
+      code =
+        OAuthFixtures.code_attrs(ctx[:user], app)
+        |> Map.drop([:challenge, :challenge_method])
+        |> OAuthFixtures.create_code()
+
+      data = %{
+        grant_type: "authorization_code",
+        code: code.value,
+        redirect_uri: code.redirect_uri,
+        client_id: app.uid
+        # ! no client secret
+      }
+
+      resp = post(ctx[:conn], ~p"/oauth/token", data) |> json_response(400)
+      assert resp["error_description"] =~ "missing required client_secret"
     end
 
     test "must not provide client_id twice", %{conn: conn} = setup_data do
@@ -158,6 +240,191 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
 
     # Note: verifier code and redirect URI matching is tested in OAuth.exchange_code
     # so they are omitted here
+  end
+
+  describe "Steam token exchnage" do
+    setup do
+      original = Application.get_env(:teiserver, Steam)
+
+      Application.put_env(:teiserver, Steam, Keyword.put(original, :api_key, "test-key"))
+
+      on_exit(fn -> Application.put_env(:teiserver, Steam, original) end)
+
+      owner = GeneralTestLib.make_user()
+
+      {:ok, app} =
+        OAuth.create_application(%{
+          name: "Steam client",
+          uid: "steam_test_app",
+          owner_id: owner.id,
+          scopes: ["tachyon.lobby"]
+        })
+
+      {:ok, app: app, steam_id: :rand.uniform(100_000_000)}
+    end
+
+    @tag :tachyon
+    test "successful exchange", ctx do
+      with_mock Steam, [:passthrough], steam_mock(ctx.steam_id) do
+        json_resp =
+          post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app))
+          |> json_response(200)
+
+        assert json_resp["issued_token_type"] == "urn:ietf:params:oauth:token-type:access_token"
+        assert json_resp["scope"] == "tachyon.lobby"
+        assert is_binary(json_resp["access_token"]), "has access_token"
+        assert is_integer(json_resp["expires_in"]), "has expires_in"
+        refute Map.has_key?(json_resp, "refresh_token"), "no refresh token"
+        assert json_resp["token_type"] == "Bearer", "bearer token type"
+
+        {:ok, token} = OAuth.get_valid_token(json_resp["access_token"])
+        assert token.type == :access
+        assert token.refresh_token_id == nil
+
+        user = Account.get_user_by_steam_id(ctx.steam_id)
+
+        assert token.owner_id == user.id
+
+        # Can connect via Tachyon
+        client =
+          Tachyon.connect(%{token | value: json_resp["access_token"]}, swallow_first_event: false)
+
+        assert %{"commandId" => "user/self"} = Tachyon.recv_message!(client)
+        assert is_pid(Player.lookup_connection(token.owner_id))
+      end
+    end
+
+    test "requested_token_type and scope are optional", ctx do
+      data =
+        ctx.app
+        |> exchange_data()
+        |> Map.drop([:requested_token_type, :scope])
+
+      with_mock Steam, [:passthrough], steam_mock(ctx.steam_id) do
+        json_resp = post(ctx.conn, ~p"/oauth/token", data) |> json_response(200)
+
+        assert json_resp["scope"] == "tachyon.lobby"
+      end
+    end
+
+    test "Steam users can share a name", ctx do
+      GeneralTestLib.make_user(%{"name" => "ExistingName"})
+
+      mock = steam_mock(ctx.steam_id, get_persona_name: fn _id -> {:ok, "ExistingName"} end)
+
+      with_mock Steam, [:passthrough], mock do
+        post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(200)
+      end
+
+      assert Account.get_user_by_steam_id(ctx.steam_id).name == "ExistingName"
+    end
+
+    test "not owning the game", ctx do
+      mock =
+        steam_mock(ctx.steam_id, check_app_ownership: fn _steam_id -> {:error, :not_owned} end)
+
+      with_mock Steam, [:passthrough], mock do
+        assert %{
+                 "error" => "invalid_request",
+                 "error_description" => "Steam account does not own the game"
+               } = post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(400)
+      end
+
+      assert Account.get_user_by_steam_id(ctx.steam_id) == nil
+    end
+
+    test "publisher banned", ctx do
+      mock =
+        steam_mock(ctx.steam_id,
+          check_app_ownership: fn _steam_id -> {:error, :publisher_banned} end
+        )
+
+      with_mock Steam, [:passthrough], mock do
+        assert %{
+                 "error" => "invalid_request",
+                 "error_description" => "Steam account banned"
+               } = post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(400)
+      end
+
+      assert Account.get_user_by_steam_id(ctx.steam_id) == nil
+    end
+
+    test "Steam unavailable", ctx do
+      mock =
+        steam_mock(ctx.steam_id, authenticate_ticket: fn _ticket -> {:error, :steam_error} end)
+
+      with_mock Steam, [:passthrough], mock do
+        assert %{"error" => "temporarily_unavailable"} =
+                 post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(503)
+      end
+    end
+
+    test "unsupported when Steam isn't configured", %{conn: conn, app: app} do
+      Application.put_env(
+        :teiserver,
+        Steam,
+        Keyword.put(Application.get_env(:teiserver, Steam), :api_key, nil)
+      )
+
+      assert %{"error" => "unsupported_grant_type"} =
+               post(conn, ~p"/oauth/token", exchange_data(app)) |> json_response(400)
+    end
+
+    test "missing required parameters", %{conn: conn, app: app} do
+      for key <- [:subject_token, :subject_token_type, :client_id] do
+        data = app |> exchange_data() |> Map.delete(key)
+
+        assert %{"error" => "invalid_request", "error_description" => "missing #{key}"} ==
+                 post(conn, ~p"/oauth/token", data) |> json_response(400)
+      end
+    end
+
+    test "unsupported subject_token_type", %{conn: conn, app: app} do
+      data = exchange_data(app, %{subject_token_type: "urn:ietf:params:oauth:token-type:jwt"})
+
+      with_mock Steam, [:passthrough], [] do
+        assert %{
+                 "error" => "invalid_request",
+                 "error_description" => "unsupported subject_token_type"
+               } == post(conn, ~p"/oauth/token", data) |> json_response(400)
+      end
+    end
+
+    test "unsupported requested_token_type", %{conn: conn, app: app} do
+      data =
+        exchange_data(app, %{requested_token_type: "urn:ietf:params:oauth:token-type:id_token"})
+
+      assert %{
+               "error" => "invalid_request",
+               "error_description" => "unsupported requested_token_type"
+             } == post(conn, ~p"/oauth/token", data) |> json_response(400)
+    end
+
+    test "unknown client_id", %{conn: conn, app: app} do
+      data = exchange_data(app, %{client_id: "unknown_client"})
+
+      assert %{"error" => "invalid_request"} =
+               post(conn, ~p"/oauth/token", data) |> json_response(400)
+    end
+
+    test "scope not allowed for the client", %{conn: conn, app: app} do
+      data = exchange_data(app, %{scope: "admin.map"})
+
+      assert %{"error" => "invalid_scope"} =
+               post(conn, ~p"/oauth/token", data) |> json_response(400)
+    end
+
+    test "invalid ticket", ctx do
+      mock =
+        steam_mock(ctx.steam_id, authenticate_ticket: fn _ticket -> {:error, :invalid_ticket} end)
+
+      with_mock Steam, [:passthrough], mock do
+        assert %{
+                 "error" => "invalid_request",
+                 "error_description" => "invalid Steam session ticket"
+               } == post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(400)
+      end
+    end
   end
 
   describe "get token from client credentials" do
@@ -336,6 +603,26 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
       resp = post(conn, ~p"/oauth/token", data)
       assert %{"error" => "invalid_request"} = json_response(resp, 400)
     end
+
+    # https://datatracker.ietf.org/doc/html/rfc6749#section-3.2.1
+    test "confidential client can get refresh token", ctx do
+      app =
+        OAuthFixtures.app_attrs(ctx[:user].id)
+        |> Map.put(:confidential?, true)
+        |> OAuthFixtures.create_app()
+
+      {:ok, token} = OAuth.create_token(ctx[:user], app, scopes: app.scopes)
+
+      data = %{
+        grant_type: "refresh_token",
+        client_id: app.uid,
+        client_secret: app.plain_text_secret,
+        refresh_token: token.refresh_token.value
+      }
+
+      resp = post(ctx[:conn], ~p"/oauth/token", data) |> json_response(200)
+      assert resp["token_type"] == "Bearer"
+    end
   end
 
   describe "medatata endpoint" do
@@ -343,7 +630,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
 
     test "can query oauth metadata", %{conn: conn} do
       resp = json_response(get(conn, ~p"/.well-known/oauth-authorization-server"), 200)
-      endpoint = TeiserverWeb.Endpoint.static_url()
+      endpoint = Endpoint.static_url()
 
       assert resp == %{
                "issuer" => "#{endpoint}",
@@ -354,13 +641,24 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
                  "client_secret_post",
                  "client_secret_basic"
                ],
+               "userinfo_endpoint" => "#{endpoint}/oauth/userinfo",
                "grant_types_supported" => [
                  "authorization_code",
                  "refresh_token",
-                 "client_credentials"
+                 "client_credentials",
+                 "urn:ietf:params:oauth:grant-type:token-exchange"
                ],
                "code_challenge_methods_supported" => ["S256"],
-               "response_types_supported" => ["code", "token"]
+               "response_types_supported" => ["code", "token"],
+               "scopes_supported" => [
+                 "tachyon.lobby",
+                 "admin.map",
+                 "admin.engine",
+                 "admin.user",
+                 "profile",
+                 "email",
+                 "groups"
+               ]
              }
     end
   end

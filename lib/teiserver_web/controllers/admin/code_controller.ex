@@ -1,20 +1,22 @@
 defmodule TeiserverWeb.Admin.CodeController do
+  alias Teiserver.Account
+  alias Teiserver.Account.Code
+  alias Teiserver.Account.CodeLib
+
   use TeiserverWeb, :controller
 
-  alias Teiserver.Account
-  alias Teiserver.Account.{Code, CodeLib}
-
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Account.Code,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(AssignPlug,
     site_menu_active: "teiservercentral_admin",
     sub_menu_active: "code"
   )
 
-  plug :add_breadcrumb, name: "Admin", url: "/teiserver/admin"
+  plug :add_breadcrumb, name: "Admin", url: "/admin"
   plug :add_breadcrumb, name: "Codes", url: "/teiserver/admin/codes"
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
@@ -44,7 +46,7 @@ defmodule TeiserverWeb.Admin.CodeController do
 
     conn
     |> put_flash(:info, "Code deleted successfully.")
-    |> redirect(to: Routes.admin_code_path(conn, :index))
+    |> redirect(to: ~p"/teiserver/admin/codes")
   end
 
   @spec new(Plug.Conn.t(), map()) :: Plug.Conn.t()
@@ -69,7 +71,7 @@ defmodule TeiserverWeb.Admin.CodeController do
       {:ok, _code} ->
         conn
         |> put_flash(:info, "Code created successfully.")
-        |> redirect(to: Routes.admin_code_path(conn, :index))
+        |> redirect(to: ~p"/teiserver/admin/codes")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         conn
@@ -84,18 +86,18 @@ defmodule TeiserverWeb.Admin.CodeController do
     code = Account.get_code!(nil, search: [id: id])
 
     new_expires =
-      if Timex.compare(Timex.now(), code.expires) == 1 do
+      if DateTime.compare(DateTime.utc_now(), code.expires) == :gt do
         # If it's 1 then the code is currently expired
-        Timex.shift(Timex.now(), hours: hours |> String.to_integer())
+        DateTime.shift(DateTime.utc_now(), hour: String.to_integer(hours))
       else
-        Timex.shift(code.expires, hours: hours |> String.to_integer())
+        DateTime.shift(code.expires, hour: String.to_integer(hours))
       end
 
     case Account.update_code(code, %{"expires" => new_expires}) do
       {:ok, _code} ->
         conn
         |> put_flash(:success, "Code expiry extended.")
-        |> redirect(to: Routes.admin_code_path(conn, :index))
+        |> redirect(to: ~p"/teiserver/admin/codes")
     end
   end
 end

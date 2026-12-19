@@ -17,11 +17,10 @@
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(TeiserverWeb.Logging.PageViewLogView, "section_menu.html",
-          conn: @conn,
-          permissions: @current_user.permissions,
-          active: if(@show_search, do: "search", else: "index")
-        )}
+        <TeiserverWeb.Components.Logging.PageViewLogComponents.section_menu
+          active="index"
+          colour={bsname}
+        />
 
         <%= if @show_search do %>
           {render(TeiserverWeb.Logging.PageViewLogView, "search.html",
@@ -42,7 +41,7 @@
           <% end %>
         </h4>
         <form
-          action={Routes.logging_page_view_log_path(@conn, :search)}
+          action={~p"/logging/page_views/search"}
           method="post"
           class="form-horizontal"
           style="display:none;"
@@ -105,7 +104,7 @@
 
                 <td>
                   {link("Show",
-                    to: Routes.logging_page_view_log_path(@conn, :show, page_view_log),
+                    to: ~p"/logging/page_views/#{page_view_log}",
                     class: "btn btn-secondary btn-sm"
                   )}
                 </td>

@@ -1,8 +1,10 @@
 defmodule Teiserver.Telemetry.SimpleServerEventTest do
   @moduledoc false
-  use Teiserver.DataCase
-  alias Teiserver.{Telemetry}
+
+  alias Ecto.Adapters.SQL
   alias Teiserver.TeiserverTestLib
+  alias Teiserver.Telemetry
+  use Teiserver.DataCase
 
   # https://github.com/beyond-all-reason/teiserver/actions/runs/20708759718/job/59444391469
   @tag :needs_attention
@@ -11,13 +13,13 @@ defmodule Teiserver.Telemetry.SimpleServerEventTest do
 
     # Start by removing all server events
     query = "DELETE FROM telemetry_simple_server_events;"
-    Ecto.Adapters.SQL.query(Repo, query, [])
+    SQL.query(Repo, query, [])
 
-    user = TeiserverTestLib.new_user("simple_server_event_user")
+    user = TeiserverTestLib.new_user("simple_server_event")
     assert Telemetry.list_simple_server_events() |> Enum.count() == 0
 
     # Log the event
-    {result, _} = Telemetry.log_simple_server_event(user.id, "server.simple_user_event-#{r}")
+    {result, _event} = Telemetry.log_simple_server_event(user.id, "server.simple_user_event-#{r}")
 
     assert result == :ok
 

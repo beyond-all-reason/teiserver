@@ -24,11 +24,6 @@ spectators =
   |> Enum.map(fn p -> @clients[p] end)
   |> Enum.sort_by(& &1[:name]) %>
 
-{render(TeiserverWeb.Battle.GeneralView, "sub_menu.html", %{
-  active: "battle_lobbies",
-  conn: Map.put(@socket, :permissions, @current_user.permissions)
-})}
-
 <div class="row mt-3" id="main-content">
   <div class="col-md-12">
     <div class={"card border-#{bsname} page-card"}>
@@ -69,10 +64,7 @@ spectators =
             </span>
           <% end %>
 
-          <.link
-            navigate={Routes.ts_battle_lobby_chat_path(@socket, :chat, @lobby.id)}
-            class={"btn btn-#{bsname}"}
-          >
+          <.link navigate={~p"/battle/lobbies/chat/#{@lobby.id}"} class={"btn btn-#{bsname}"}>
             Live chat
           </.link>
 
@@ -86,7 +78,7 @@ spectators =
         <% extra = "#{@lobby.name} - #{@lobby.map_name}" %>
         <%= if @lobby.in_progress do %>
           <h4>
-            Match in progress - {Teiserver.Helper.TimexHelper.duration_to_str_short(
+            Match in progress - {Teiserver.Helper.DateHelper.duration_to_str_short(
               System.system_time(:second) - (@lobby.started_at || 1_652_282_031)
             )} - {extra}
           </h4>
@@ -111,7 +103,7 @@ spectators =
                 Queue size: {Enum.count(@consul.join_queue ++ @consul.low_priority_join_queue)}
               </li>
               <li>Balance algorithm: {@consul.balance_algorithm}</li>
-              <%= if @tester_perms do %>
+              <%= if @contributor_perms do %>
                 <li>Match ID: {Map.get(@modoptions, "game/server_match_id")}</li>
               <% end %>
 
@@ -158,7 +150,7 @@ spectators =
               <th>Party</th>
 
               <th>Rating</th>
-              <%= if @tester_perms do %>
+              <%= if @contributor_perms do %>
                 <th>Uncertainty</th>
 
                 <th>Winrate Team</th>
@@ -204,7 +196,7 @@ spectators =
                   <% end %>
 
                   <td>{Teiserver.Helper.NumberHelper.round(rating_value, 2)}</td>
-                  <%= if @tester_perms do %>
+                  <%= if @contributor_perms do %>
                     <td>{Teiserver.Helper.NumberHelper.round(uncertainty, 2)}</td>
 
                     <td>{@stats[user.id]["win_rate.team"]}</td>
@@ -218,7 +210,7 @@ spectators =
                     <td>{client.player_number}</td>
                     <td>
                       <.link
-                        navigate={Routes.ts_admin_client_show_path(@socket, :show, client.userid)}
+                        navigate={~p"/teiserver/admin/client/#{client.userid}"}
                         class={"btn btn-sm btn-#{bsname}"}
                       >
                         Show
@@ -253,7 +245,7 @@ spectators =
               <th>Name</th>
 
               <th>Rating</th>
-              <%= if @tester_perms do %>
+              <%= if @contributor_perms do %>
                 <th>Uncertainty</th>
               <% end %>
 
@@ -282,14 +274,14 @@ spectators =
                   <td>{user.name}</td>
 
                   <td>{Teiserver.Helper.NumberHelper.round(rating_value, 2)}</td>
-                  <%= if @tester_perms do %>
+                  <%= if @contributor_perms do %>
                     <td>{Teiserver.Helper.NumberHelper.round(uncertainty, 2)}</td>
                   <% end %>
 
                   <%= if @moderator do %>
                     <td>
                       <.link
-                        navigate={Routes.ts_admin_client_show_path(@socket, :show, client.userid)}
+                        navigate={~p"/teiserver/admin/client/#{client.userid}"}
                         class={"btn btn-sm btn-#{bsname}"}
                       >
                         Show

@@ -1,12 +1,11 @@
 defmodule TeiserverWeb.Telemetry.ComplexClientEventController do
-  use TeiserverWeb, :controller
+  alias Teiserver.Helper.DateHelper
   alias Teiserver.Telemetry
+  alias Teiserver.Telemetry.ComplexAnonEventQueries
+  alias Teiserver.Telemetry.ComplexClientEventQueries
+  alias Teiserver.Telemetry.ExportComplexClientEventsTask
 
-  alias Teiserver.Telemetry.{
-    ComplexClientEventQueries,
-    ComplexAnonEventQueries,
-    ExportComplexClientEventsTask
-  }
+  use TeiserverWeb, :controller
 
   require Logger
 
@@ -16,9 +15,10 @@ defmodule TeiserverWeb.Telemetry.ComplexClientEventController do
   )
 
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Auth.Server,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(:add_breadcrumb, name: "Telemetry", url: "/telemetry")
 
@@ -33,8 +33,8 @@ defmodule TeiserverWeb.Telemetry.ComplexClientEventController do
 
     between =
       case timeframe do
-        "day" -> {Timex.now() |> Timex.shift(days: -1), Timex.now()}
-        "week" -> {Timex.now() |> Timex.shift(days: -7), Timex.now()}
+        "day" -> {DateTime.shift(DateTime.utc_now(), day: -1), DateTime.utc_now()}
+        "week" -> {DateTime.shift(DateTime.utc_now(), day: -7), DateTime.utc_now()}
       end
 
     args = [
@@ -64,12 +64,12 @@ defmodule TeiserverWeb.Telemetry.ComplexClientEventController do
 
     start_date =
       case timeframe do
-        "Today" -> Timex.today() |> Timex.to_datetime()
-        "Yesterday" -> Timex.today() |> Timex.to_datetime() |> Timex.shift(days: -1)
-        "7 days" -> Timex.now() |> Timex.shift(days: -7)
-        "14 days" -> Timex.now() |> Timex.shift(days: -14)
-        "31 days" -> Timex.now() |> Timex.shift(days: -31)
-        _ -> Timex.now() |> Timex.shift(days: -7)
+        "Today" -> DateHelper.to_datetime(Date.utc_today())
+        "Yesterday" -> Date.utc_today() |> DateHelper.to_datetime() |> DateTime.shift(day: -1)
+        "7 days" -> DateTime.shift(DateTime.utc_now(), day: -7)
+        "14 days" -> DateTime.shift(DateTime.utc_now(), day: -14)
+        "31 days" -> DateTime.shift(DateTime.utc_now(), day: -31)
+        _other -> DateTime.shift(DateTime.utc_now(), day: -7)
       end
 
     one_client_event =
@@ -89,7 +89,7 @@ defmodule TeiserverWeb.Telemetry.ComplexClientEventController do
           |> Map.get(:value)
           |> Map.keys()
 
-        _ ->
+        _no_event ->
           Telemetry.list_complex_anon_events(
             order_by: ["Newest first"],
             where: [
@@ -108,10 +108,20 @@ defmodule TeiserverWeb.Telemetry.ComplexClientEventController do
     key = Map.get(params, "key", default_key)
 
     client_data =
-      ComplexClientEventQueries.get_aggregate_detail(event_type_id, key, start_date, Timex.now())
+      ComplexClientEventQueries.get_aggregate_detail(
+        event_type_id,
+        key,
+        start_date,
+        DateTime.utc_now()
+      )
 
     anon_data =
-      ComplexAnonEventQueries.get_aggregate_detail(event_type_id, key, start_date, Timex.now())
+      ComplexAnonEventQueries.get_aggregate_detail(
+        event_type_id,
+        key,
+        start_date,
+        DateTime.utc_now()
+      )
 
     combined_values =
       (Map.keys(client_data) ++ Map.keys(anon_data))

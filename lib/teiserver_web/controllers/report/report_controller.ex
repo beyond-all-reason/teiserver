@@ -1,6 +1,6 @@
 defmodule TeiserverWeb.Report.ReportController do
   use TeiserverWeb, :controller
-  import Teiserver.Account.AuthLib, only: [allow?: 2]
+  import Teiserver.Account.Auth, only: [allow?: 2]
 
   plug(AssignPlug,
     site_menu_active: "teiserver_report",
@@ -8,9 +8,10 @@ defmodule TeiserverWeb.Report.ReportController do
   )
 
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Staff,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(:add_breadcrumb, name: "Reports", url: "/teiserver/reports")
 
@@ -20,44 +21,14 @@ defmodule TeiserverWeb.Report.ReportController do
 
     module =
       case name do
-        "time_spent" ->
-          Teiserver.Account.TimeSpentReport
-
-        "time_compare" ->
-          Teiserver.Account.TimeCompareReport
-
         "active" ->
           Teiserver.Account.ActiveReport
-
-        "user_age" ->
-          Teiserver.Account.UserAgeReport
 
         "verified" ->
           Teiserver.Account.VerifiedReport
 
-        "retention" ->
-          Teiserver.Account.RetentionReport
-
-        "population" ->
-          Teiserver.Account.PopulationReport
-
         "new_user_funnel" ->
           Teiserver.Account.NewUserFunnelReport
-
-        "accolades" ->
-          Teiserver.Account.AccoladeReport
-
-        "relationships" ->
-          Teiserver.Account.RelationshipReport
-
-        "mapping" ->
-          Teiserver.Game.MappingReport
-
-        "leaderboard" ->
-          Teiserver.Account.LeaderboardReport
-
-        "review" ->
-          Teiserver.Account.ReviewReport
 
         "new_smurf" ->
           Teiserver.Account.NewSmurfReport
@@ -77,21 +48,10 @@ defmodule TeiserverWeb.Report.ReportController do
         "open_skill" ->
           Teiserver.Account.OpenSkillReport
 
-        "tournament" ->
-          Teiserver.Account.TournamentReport
-
-        "microblog" ->
-          Teiserver.Communication.MicroblogReport
-
-        # Moderation
-        "moderation_activity" ->
-          Teiserver.Moderation.ActivityReport
-
-        _ ->
+        _other ->
           raise "No handler for name of '#{name}'"
       end
 
-    # credo:disable-for-next-line Credo.Check.Refactor.Apply
     if allow?(conn.assigns.current_user, apply(module, :permissions, [])) do
       assigns =
         case module.run(conn, params) do
@@ -110,7 +70,7 @@ defmodule TeiserverWeb.Report.ReportController do
       |> render("#{name}.html")
     else
       conn
-      |> redirect(to: Routes.ts_reports_general_path(conn, :index))
+      |> redirect(to: ~p"/teiserver/reports")
     end
   end
 end

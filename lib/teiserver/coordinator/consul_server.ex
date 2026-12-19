@@ -3,32 +3,41 @@ defmodule Teiserver.Coordinator.ConsulServer do
   One consul server is created for each battle. It acts as a battle supervisor in addition to any
   host.
   """
+
+  alias Phoenix.PubSub
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.Login
+  alias Teiserver.Account.User
+  alias Teiserver.Battle
+  alias Teiserver.Battle.BalanceLib
+  alias Teiserver.Chat
+  alias Teiserver.Client
+  alias Teiserver.Communication
+  alias Teiserver.Config
+  alias Teiserver.Coordinator
+  alias Teiserver.Coordinator.ConsulCommands
+  alias Teiserver.Coordinator.CoordinatorCommands
+  alias Teiserver.Coordinator.CoordinatorLib
+  alias Teiserver.Coordinator.SpadsParser
+  alias Teiserver.Data.Types, as: T
+  alias Teiserver.Lobby
+  alias Teiserver.Lobby.ChatLib
+  alias Teiserver.Lobby.LobbyLib
+  alias Teiserver.Lobby.LobbyRestrictions
+  alias Teiserver.Telemetry
   use GenServer
   require Logger
-
-  alias Teiserver.{
-    Account,
-    Coordinator,
-    Client,
-    CacheUser,
-    Lobby,
-    Battle,
-    Telemetry,
-    Config,
-    Communication
-  }
-
-  alias Teiserver.Lobby.{ChatLib, LobbyRestrictions, LobbyLib}
   import Teiserver.Helper.NumberHelper, only: [int_parse: 1]
-  alias Phoenix.PubSub
-  alias Teiserver.Battle.BalanceLib
-  alias Teiserver.Data.Types, as: T
-  alias Teiserver.Coordinator.{ConsulCommands, CoordinatorLib, SpadsParser, CoordinatorCommands}
 
-  @always_allow ~w(status s y n follow joinq leaveq splitlobby afks roll password? tournament)
-  @boss_commands ~w(balancealgorithm gatekeeper welcome-message meme reset-approval rename minchevlevel maxchevlevel resetchevlevels resetratinglevels minratinglevel maxratinglevel setratinglevels)
+  @always_allow ~w(status s y n follow joinq leaveq splitlobby afks roll password?)
+  @boss_commands ~w(balancealgorithm gatekeeper welcome-message reset-approval rename minchevlevel maxchevlevel resetchevlevels resetratinglevels minratinglevel maxratinglevel setratinglevels quantum fixids)
   @host_commands ~w(specunready makeready settag speclock forceplay lobbyban lobbybanmult unban forcespec lock unlock makebalance set-config-teaser)
-  @admin_commands ~w(shuffle)
+  @moderator_commands ~w(shuffle success cancelsplit dosplit specafk backofthequeue vip pull bstatus force_party timeout lobbykick lobbyban lobbybanmult reset)
+  @event_organiser_commands ~w(playerlimit)
+  @all_commands @always_allow ++
+                  @boss_commands ++
+                  @host_commands ++ @moderator_commands ++ @event_organiser_commands
 
   # @handled_by_lobby ~w(explain)
   @splitter "########################################"
@@ -40,7 +49,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     GenServer.start_link(__MODULE__, opts[:data], [])
   end
 
-  @impl true
+  @impl GenServer
   def handle_call(:get_all, _from, state) do
     {:reply, state, state}
   end
@@ -59,7 +68,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
   def handle_call(:get_consul_state, _from, state) do
     result =
-      ~w(gatekeeper minimum_rating_to_play maximum_rating_to_play minimum_rank_to_play maximum_rank_to_play minimum_uncertainty_to_play maximum_uncertainty_to_play level_to_spectate locks bans timeouts welcome_message join_queue low_priority_join_queue approved_users host_bosses host_preset host_teamsize host_teamcount player_limit ranked)a
+      ~w(gatekeeper minimum_rating_to_play maximum_rating_to_play minimum_rank_to_play maximum_rank_to_play level_to_spectate locks bans timeouts welcome_message join_queue low_priority_join_queue approved_users host_bosses host_preset host_teamsize host_teamcount player_limit ranked quantum_mode?)a
       |> Map.new(fn key ->
         {key, Map.get(state, key)}
       end)
@@ -73,11 +82,11 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
   def handle_call(:get_chobby_extra_data, _from, state) do
     keys =
-      ~w(lobby_policy_id tournament_lobby gatekeeper minimum_rating_to_play maximum_rating_to_play minimum_rank_to_play maximum_rank_to_play minimum_uncertainty_to_play maximum_uncertainty_to_play minimum_skill_to_play maximum_skill_to_play welcome_message player_limit)a
+      ~w(gatekeeper minimum_rating_to_play maximum_rating_to_play minimum_rank_to_play maximum_rank_to_play minimum_skill_to_play maximum_skill_to_play welcome_message player_limit)a
 
     result =
       state
-      |> Map.filter(fn {k, _} -> Enum.member?(keys, k) end)
+      |> Map.filter(fn {k, _v} -> Enum.member?(keys, k) end)
 
     {:reply, result, state}
   end
@@ -87,7 +96,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   # Infos
-  @impl true
+  @impl GenServer
   def handle_info(:tick, state) do
     if Battle.lobby_exists?(state.lobby_id) do
       new_state = check_queue_status(state)
@@ -111,6 +120,12 @@ defmodule Teiserver.Coordinator.ConsulServer do
     end
   end
 
+  # Manually trigger fix_ids without doing a tick update
+  def handle_info(:fix_ids, state) do
+    fix_ids(state)
+    {:noreply, state}
+  end
+
   def handle_info({:put, key, value}, state) do
     new_state = Map.put(state, key, value)
     {:noreply, new_state}
@@ -126,12 +141,8 @@ defmodule Teiserver.Coordinator.ConsulServer do
     {:noreply, state}
   end
 
-  def handle_info({:set_lobby_policy_id, new_id}, state) do
-    {:noreply, %{state | lobby_policy_id: new_id}}
-  end
-
   def handle_info(:recheck_membership, state) do
-    Battle.get_lobby_member_list(state.lobby_id)
+    (Battle.get_lobby_member_list(state.lobby_id) || [])
     |> Enum.each(fn userid ->
       client = Account.get_client_by_id(userid)
 
@@ -153,7 +164,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   def handle_info(:reinit, state) do
-    new_state = Map.merge(empty_state(state.lobby_id), state)
+    new_state = state.lobby_id |> empty_state() |> Map.merge(state)
 
     {:noreply, new_state}
   end
@@ -170,9 +181,10 @@ defmodule Teiserver.Coordinator.ConsulServer do
         unready_at: System.system_time(:millisecond)
       })
 
-      if CacheUser.is_restricted?(userid, ["All chat", "Battle chat"]) do
-        name = Account.get_username_by_id(userid)
-        Coordinator.send_to_host(state.coordinator_id, state.lobby_id, "!mute #{name}")
+      user = Account.get_user(userid)
+
+      if Account.restricted?(user, ["All chat", "Battle chat"]) do
+        Coordinator.send_to_host(state.coordinator_id, state.lobby_id, "!mute #{user.name}")
       end
 
       send(self(), :recheck_membership)
@@ -199,8 +211,8 @@ defmodule Teiserver.Coordinator.ConsulServer do
   def handle_info({:user_joined, userid}, state) do
     new_approved = [userid | state.approved_users] |> Enum.uniq()
 
-    username = Account.get_username(userid)
-    ChatLib.persist_system_message("#{username} joined the lobby", state.lobby_id)
+    username = Account.get_username_by_id(userid)
+    maybe_persist_system_message("#{username} joined the lobby", state.lobby_id)
 
     {:noreply,
      %{
@@ -211,8 +223,8 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   def handle_info({:user_left, userid}, state) do
-    username = Account.get_username(userid)
-    ChatLib.persist_system_message("#{username} left the lobby", state.lobby_id)
+    username = Account.get_username_by_id(userid)
+    maybe_persist_system_message("#{username} left the lobby", state.lobby_id)
 
     player_count_changed(state)
 
@@ -227,7 +239,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   def handle_info({:user_kicked, userid}, state) do
-    username = Account.get_username(userid)
+    username = Account.get_username_by_id(userid)
     ChatLib.persist_system_message("#{username} kicked from the lobby", state.lobby_id)
 
     player_count_changed(state)
@@ -247,12 +259,15 @@ defmodule Teiserver.Coordinator.ConsulServer do
     {:noreply, %{state | split: nil}}
   end
 
-  def handle_info({:do_split, _}, %{split: nil} = state) do
+  def handle_info({:do_split, _split_uuid}, %{split: nil} = state) do
     Logger.info("dosplit with no split to do")
     {:noreply, state}
   end
 
-  def handle_info(%{channel: "teiserver_lobby_chat:" <> _, userid: userid, message: msg}, state) do
+  def handle_info(
+        %{channel: "teiserver_lobby_chat:" <> _lobby_id_str, userid: userid, message: msg},
+        state
+      ) do
     if state.host_id == userid do
       case SpadsParser.handle_in(msg, state) do
         {:host_update, host_data} -> handle_info({:host_update, userid, host_data}, state)
@@ -286,19 +301,31 @@ defmodule Teiserver.Coordinator.ConsulServer do
         old_lobby = Lobby.get_lobby(state.lobby_id)
 
         new_lobby =
-          if client.lobby_id == state.lobby_id or client.lobby_id == nil do
-            # If the first splitter is still in this lobby, move them to a new one
-            # with the same engine version as the starting lobby
-            Lobby.find_empty_lobby(fn a ->
-              a.engine_version == old_lobby.engine_version and
-                a.passworded == false
-            end)
-          else
-            %{id: client.lobby_id}
+          cond do
+            client == nil ->
+              nil
+
+            client.lobby_id == state.lobby_id or client.lobby_id == nil ->
+              # If the first splitter is still in this lobby, move them to a new one
+              # with the same engine version as the starting lobby
+              Lobby.find_empty_lobby(fn a ->
+                a.engine_version == old_lobby.engine_version and
+                  a.passworded == false
+              end)
+
+            true ->
+              %{id: client.lobby_id}
           end
 
         # If the first splitter is still in this lobby, move them to a new one
         cond do
+          client == nil ->
+            ChatLib.sayex(
+              state.coordinator_id,
+              "Split failed, split leader disconnected",
+              state.lobby_id
+            )
+
           Enum.empty?(players_to_move) ->
             ChatLib.sayex(
               state.coordinator_id,
@@ -351,7 +378,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
   def handle_info(%{command: command} = cmd, state) do
     cond do
-      CoordinatorCommands.is_coordinator_command?(command) ->
+      CoordinatorCommands.coordinator_command?(command) ->
         Coordinator.cast_coordinator(
           {:consul_command, Map.merge(cmd, %{lobby_id: state.lobby_id, host_id: state.host_id})}
         )
@@ -368,9 +395,26 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   def handle_info(
-        %{channel: "teiserver_lobby_updates", event: :updated_client_battlestatus},
+        %{channel: "teiserver_lobby_updates", event: :updated_client_battlestatus} = msg,
         state
       ) do
+    if state.quantum_mode? do
+      %{client: client, userid: userid} = msg
+
+      # If we are in quantum mode we want to try and keep these aligned
+      # if team_number is nil we don't want to change anything though
+      if client.team_number != nil and client.team_number != client.player_number do
+        # The map passed to us doesn't always have the full client so we need to
+        # get it to update it properly
+        if client = Client.get_client_by_id(userid) do
+          Client.update(
+            %{client | player_number: client.team_number},
+            :client_updated_battlestatus
+          )
+        end
+      end
+    end
+
     player_count_changed(state)
     {:noreply, state}
   end
@@ -428,7 +472,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     end
 
     # If the client is muted, we need to tell the host
-    if CacheUser.is_restricted?(client.userid, ["All chat", "Battle chat"]) do
+    if Account.restricted?(client.userid, ["All chat", "Battle chat"]) do
       spawn(fn ->
         :timer.sleep(500)
         Coordinator.send_to_host(state.coordinator_id, state.lobby_id, "!mute #{client.name}")
@@ -450,26 +494,36 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
     if ranked == "0" do
       new_state =
-        cond do
-          Config.get_site_config_cache("lobby.Unranked lobby restrictions") == false ->
-            Map.merge(state, %{
-              minimum_rating_to_play: 0,
-              maximum_rating_to_play: LobbyRestrictions.rating_upper_bound(),
-              minimum_rank_to_play: 0,
-              maximum_rank_to_play: LobbyRestrictions.rank_upper_bound()
-            })
-
-          true ->
-            state
+        if Config.get_site_config_cache("lobby.Unranked lobby restrictions") == false do
+          Map.merge(state, %{
+            minimum_rating_to_play: 0,
+            maximum_rating_to_play: LobbyRestrictions.rating_upper_bound(),
+            minimum_rank_to_play: 0,
+            maximum_rank_to_play: LobbyRestrictions.rank_upper_bound()
+          })
+        else
+          state
         end
         |> Map.merge(%{ranked: false})
 
       {:noreply, new_state}
     else
-      {:noreply, %{state | ranked: true}}
+      # Ranked is set to "1"
+      if state.quantum_mode? do
+        ChatLib.say(
+          state.coordinator_id,
+          "Ranked mode has been enabled, we have disabled Quantum mode as a result.",
+          state.lobby_id
+        )
+      end
+
+      Battle.set_modoption(state.lobby_id, "game/quantum/enabled", "0")
+
+      {:noreply, %{state | ranked: true, quantum_mode?: false}}
     end
   end
 
+  # Ranked set to true
   def handle_info(
         %{
           channel: "teiserver_lobby_updates",
@@ -478,9 +532,19 @@ defmodule Teiserver.Coordinator.ConsulServer do
         },
         state
       ) do
+    if state.quantum_mode? do
+      ChatLib.say(
+        state.coordinator_id,
+        "Ranked mode has been enabled, we have disabled Quantum mode as a result.",
+        state.lobby_id
+      )
+    end
+
+    Battle.set_modoption(state.lobby_id, "game/quantum/enabled", "0")
+
     # Default to ranked true
     LobbyLib.cast_lobby(state.lobby_id, :refresh_name)
-    {:noreply, %{state | ranked: true}}
+    {:noreply, %{state | ranked: true, quantum_mode?: false}}
   end
 
   def handle_info(%{channel: "teiserver_lobby_updates"}, state) do
@@ -502,7 +566,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       # If they're not allowed to be a boss, unboss them?
       (host_data[:host_bosses] || [])
       |> Enum.filter(fn userid ->
-        CacheUser.is_restricted?(userid, ["Boss"])
+        Account.restricted?(userid, ["Boss"])
       end)
       |> Enum.each(fn userid ->
         username = Account.get_username_by_id(userid)
@@ -562,7 +626,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   # Chat handler
-  @spec handle_lobby_chat(T.userid(), String.t(), map()) :: map()
+  @spec handle_lobby_chat(User.id(), String.t(), map()) :: map()
   defp handle_lobby_chat(
          userid,
          "!ring " <> _remainder,
@@ -577,18 +641,18 @@ defmodule Teiserver.Coordinator.ConsulServer do
       [now | user_times]
       |> Enum.filter(fn cmd_ts -> cmd_ts > limiter end)
 
-    user = CacheUser.get_user_by_id(userid)
+    user = Account.get_user_by_id(userid)
 
     cond do
-      CacheUser.is_moderator?(user) ->
+      Auth.admin?(user) or Auth.moderator?(user) ->
         :ok
 
       Enum.count(new_user_times) >= state.ring_limit_count ->
-        CacheUser.set_flood_level(userid, 100)
+        Login.set_flood_level(userid, 100)
         Client.disconnect(userid, "Ring flood")
 
       Enum.count(new_user_times) >= state.ring_limit_count - 1 ->
-        CacheUser.ring(userid, state.coordinator_id)
+        Lobby.ring(userid, state.coordinator_id)
 
         ChatLib.sayprivateex(
           state.coordinator_id,
@@ -606,11 +670,11 @@ defmodule Teiserver.Coordinator.ConsulServer do
     %{state | ring_timestamps: new_ring_timestamps}
   end
 
-  defp handle_lobby_chat(userid, "!bset tweakdefs" <> _, state) do
+  defp handle_lobby_chat(userid, "!bset tweakdefs" <> _rest, state) do
     is_boss = Enum.member?(state.host_bosses, userid)
 
     if not is_boss do
-      CacheUser.send_direct_message(
+      Chat.send_direct_message(
         state.coordinator_id,
         userid,
         "Setting tweakdefs requires boss privileges"
@@ -622,11 +686,11 @@ defmodule Teiserver.Coordinator.ConsulServer do
     state
   end
 
-  defp handle_lobby_chat(userid, "!bset tweakunits" <> _, state) do
+  defp handle_lobby_chat(userid, "!bset tweakunits" <> _rest, state) do
     is_boss = Enum.member?(state.host_bosses, userid)
 
     if not is_boss do
-      CacheUser.send_direct_message(
+      Chat.send_direct_message(
         state.coordinator_id,
         userid,
         "Setting tweakunits requires boss privileges"
@@ -645,7 +709,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       |> String.downcase()
 
     is_boss = Enum.member?(state.host_bosses, userid)
-    is_moderator = CacheUser.is_moderator?(userid)
+    is_admin_or_moderator = Auth.admin?(userid) or Auth.moderator?(userid)
 
     # If it's CV then strip that out!
     [cmd | args] = String.split(trimmed_msg, " ")
@@ -655,17 +719,17 @@ defmodule Teiserver.Coordinator.ConsulServer do
         "cv" ->
           case args do
             [cmd2 | args2] -> {cmd2, args2}
-            _ -> {cmd, args}
+            _no_args -> {cmd, args}
           end
 
-        _ ->
+        _other_cmd ->
           {cmd, args}
       end
 
     case {cmd, args} do
-      {"boss", _} ->
+      {"boss", _boss_args} ->
         if Enum.member?(state.locks, :boss) do
-          if not is_boss and not is_moderator do
+          if not is_boss and not is_admin_or_moderator do
             spawn(fn ->
               :timer.sleep(300)
               ChatLib.say(userid, "!ev", state.lobby_id)
@@ -673,7 +737,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
           end
         end
 
-      _ ->
+      _other ->
         :ok
     end
 
@@ -681,7 +745,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   # Any other messages
-  defp handle_lobby_chat(_, _, state) do
+  defp handle_lobby_chat(_userid, _msg, state) do
     state
   end
 
@@ -727,32 +791,13 @@ defmodule Teiserver.Coordinator.ConsulServer do
         new_client
       end
 
-    # It's possible we are not allowing new players to become players
-    new_client =
-      if Config.get_site_config_cache("teiserver.Require HW data to play") do
-        player_count = Battle.get_lobby_player_count(state.lobby_id)
-
-        if player_count > 4 do
-          if user.hw_hash == nil do
-            Logger.warning("hw hash block for #{Account.get_username(userid)}")
-            %{new_client | player: false}
-          else
-            new_client
-          end
-        else
-          new_client
-        end
-      else
-        new_client
-      end
-
     # Same but for chobby data
     new_client =
       if Config.get_site_config_cache("teiserver.Require Chobby data to play") do
         player_count = Battle.get_lobby_player_count(state.lobby_id)
 
         if player_count >= 7 do
-          if user.chobby_hash == nil do
+          if Account.get_user_stat_data(user.id)["chobby_hash"] == nil do
             %{new_client | player: false}
           else
             new_client
@@ -804,18 +849,16 @@ defmodule Teiserver.Coordinator.ConsulServer do
     # Take into account if they are waiting to join
     # if they are not waiting to join and someone else is then
     {change, new_client} =
-      cond do
-        Enum.empty?(get_queue(state)) ->
-          {change, new_client}
-
-        true ->
-          {change, new_client}
+      if get_queue(state) |> Enum.empty?() do
+        {change, new_client}
+      else
+        {change, new_client}
       end
 
     # If they are moving from player to spectator, queue up a tick
     if change do
       if existing.player == true and new_client.player == false do
-        if Enum.member?(get_queue(state), existing.userid) do
+        if get_queue(state) |> Enum.member?(existing.userid) do
           ChatLib.say(userid, "$leaveq", state.lobby_id)
         end
 
@@ -844,20 +887,15 @@ defmodule Teiserver.Coordinator.ConsulServer do
         :player
 
       :friendsplay ->
-        if is_on_friendlist?(userid, state, :players) do
+        if on_friendlist?(userid, state, :players) do
           :player
         else
           :spectator
         end
-
-      :clan ->
-        # credo:disable-for-next-line Credo.Check.Design.TagTODO
-        # TODO: Implement
-        :player
     end
   end
 
-  @spec user_allowed_to_play?(T.userid(), map()) :: boolean()
+  @spec user_allowed_to_play?(User.id(), map()) :: boolean()
   defp user_allowed_to_play?(userid, state) do
     user_allowed_to_play?(
       Account.get_user_by_id(userid),
@@ -866,7 +904,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     )
   end
 
-  @spec user_allowed_to_play?(T.user(), T.client(), map()) :: boolean()
+  @spec user_allowed_to_play?(User.t(), T.client(), map()) :: boolean()
   defp user_allowed_to_play?(user, client, state) do
     userid = user.id
 
@@ -874,7 +912,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       not Enum.empty?(client.queues) ->
         false
 
-      Account.is_moderator?(user) ->
+      Auth.admin?(user) or Auth.moderator?(user) ->
         true
 
       state.ranked == false and
@@ -887,13 +925,13 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
         cond do
           rating_check_result != :ok ->
-            {_, msg} = rating_check_result
-            CacheUser.send_direct_message(get_coordinator_userid(), userid, msg)
+            {_status, msg} = rating_check_result
+            Chat.send_direct_message(get_coordinator_userid(), userid, msg)
             false
 
           rank_check_result != :ok ->
-            {_, msg} = rank_check_result
-            CacheUser.send_direct_message(get_coordinator_userid(), userid, msg)
+            {_status, msg} = rank_check_result
+            Chat.send_direct_message(get_coordinator_userid(), userid, msg)
             false
 
           true ->
@@ -902,7 +940,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     end
   end
 
-  def is_on_friendlist?(userid, state, :players) do
+  def on_friendlist?(userid, state, :players) do
     player_ids =
       list_players(state)
       |> Enum.map(fn %{userid: player_id} -> player_id end)
@@ -912,7 +950,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       [] ->
         true
 
-      _ ->
+      _player_ids ->
         friend_ids = Account.list_friend_ids_of_user(userid)
 
         player_ids
@@ -923,7 +961,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     end
   end
 
-  def is_on_friendlist?(userid, state, :all) do
+  def on_friendlist?(userid, state, :all) do
     member_ids =
       (Battle.get_lobby(state.lobby_id) || %{})
       |> Map.get(:players, [])
@@ -933,7 +971,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       [] ->
         true
 
-      _ ->
+      _member_ids ->
         friend_ids = Account.list_friend_ids_of_user(userid)
 
         member_ids
@@ -944,26 +982,10 @@ defmodule Teiserver.Coordinator.ConsulServer do
     end
   end
 
-  @spec allow_join(T.userid(), map()) :: {true, nil} | {false, String.t()}
+  @spec allow_join(User.id(), map()) :: {true, nil} | {false, String.t()}
   defp allow_join(userid, state) do
     client = Client.get_client_by_id(userid)
     {ban_state, reason} = check_ban_state(userid, state)
-
-    if Config.get_site_config_cache("teiserver.Require Chobby login") == true do
-      if client != nil do
-        user = CacheUser.get_user_by_id(userid)
-
-        case user.hw_hash do
-          "" ->
-            Logger.error(
-              "JOINBATTLE with empty hash - name: #{user.name}, client: #{user.lobby_client}"
-            )
-
-          _ ->
-            :ok
-        end
-      end
-    end
 
     # Blocking using relationships
     player_ids = list_player_ids(state)
@@ -978,19 +1000,12 @@ defmodule Teiserver.Coordinator.ConsulServer do
         {false,
          "Awaiting acknowledgement of your warning - check chat from @Coordinator and follow instructions there. Pay attention to spelling."}
 
-      client.moderator ->
+      Auth.admin?(userid) or Auth.moderator?(userid) ->
         {true, :override_approve}
 
       ban_state == :banned ->
         Logger.info("ConsulServer allow_join false for #{userid} for reason #{reason}")
         {false, reason}
-
-      client.shadowbanned ->
-        {false, "Err"}
-
-      state.tournament_lobby == true and
-          not CacheUser.has_any_role?(userid, ["Caster", "TourneyPlayer", "Tournament player"]) ->
-        {false, "Tournament game"}
 
       block_status == :blocking ->
         Telemetry.log_simple_lobby_event(userid, match_id, "join_refused.blocking")
@@ -1004,7 +1019,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
         {true, :override_approve}
 
       state.gatekeeper == :friends ->
-        if is_on_friendlist?(userid, state, :all) do
+        if on_friendlist?(userid, state, :all) do
           {true, :allow_friends}
         else
           {false, "Friends only gatekeeper"}
@@ -1025,7 +1040,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     state
   end
 
-  @spec check_ban_state(T.userid(), map()) :: {:player | :spectator | :banned, String.t()}
+  @spec check_ban_state(User.id(), map()) :: {:player | :spectator | :banned, String.t()}
   defp check_ban_state(userid, %{bans: bans, timeouts: timeouts}) do
     cond do
       bans[userid] == nil and timeouts[userid] == nil -> {:player, "Default"}
@@ -1037,28 +1052,27 @@ defmodule Teiserver.Coordinator.ConsulServer do
   @spec allow_command?(map(), map()) :: boolean()
   defp allow_command?(%{senderid: senderid} = cmd, state) do
     client = Client.get_client_by_id(senderid)
-    user = Account.get_user_by_id(senderid)
 
-    is_host = senderid == state.host_id
-    is_boss = Enum.member?(state.host_bosses, senderid)
-    is_admin = Enum.member?(user.roles, "Admin")
+    # Moderators and above always have boss/host permissions
+    is_moderator = Auth.moderator?(senderid)
+    is_host = senderid == state.host_id or is_moderator
+    is_boss = Enum.member?(state.host_bosses, senderid) or is_moderator
 
     cond do
       client == nil ->
         false
 
-      # Enum.member?(@handled_by_lobby, cmd.command) ->
-      #   false
-
       Enum.member?(@always_allow, cmd.command) ->
         true
 
       # Allow all commands for Admins
-      is_admin ->
+      Auth.admin?(senderid) ->
         true
 
-      # Allow all except Admin only commands for moderators
-      CacheUser.is_moderator?(user) and not Enum.member?(@admin_commands, cmd.command) ->
+      Enum.member?(@moderator_commands, cmd.command) and is_moderator ->
+        true
+
+      Enum.member?(@event_organiser_commands, cmd.command) and Auth.is_event_organizer?(senderid) ->
         true
 
       Enum.member?(@host_commands, cmd.command) and is_host ->
@@ -1087,7 +1101,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
         false
 
-      not Enum.member?(@host_commands ++ @boss_commands, cmd.command) ->
+      not Enum.member?(@all_commands, cmd.command) ->
         ChatLib.sayprivateex(
           state.coordinator_id,
           cmd.senderid,
@@ -1101,16 +1115,26 @@ defmodule Teiserver.Coordinator.ConsulServer do
       # conditional messages explaining why a command is sometimes allowed and sometimes
       # not allowed
       true ->
+        ChatLib.sayprivateex(
+          state.coordinator_id,
+          cmd.senderid,
+          "You do not have permission to use the '#{cmd.command}'",
+          state.lobby_id
+        )
+
         false
     end
   end
 
-  # Ensure no two players have the same player_number
-  defp fix_ids(state) do
+  # Ensure no two players have the same player_number unless it's quantum mode
+  # in which case there's going to be overlap
+  defp fix_ids(%{quantum_mode?: false} = state) do
     players = list_players(state)
 
-    # Never do this for more than 16 players
-    if Enum.count(players) <= 16 do
+    # Never do this for more than 256 players
+    # This is limited by Spring lobby protocol assigning 8 bits
+    # for battle status team and player numbers
+    if Enum.count(players) <= 256 do
       player_numbers =
         players
         |> Enum.map(fn %{player_number: player_number} -> player_number end)
@@ -1124,13 +1148,28 @@ defmodule Teiserver.Coordinator.ConsulServer do
         end)
         |> Enum.sort()
         |> Enum.reverse()
-        |> Enum.map(fn {_, _, c} -> c end)
+        |> Enum.map(fn {_team, _rating, c} -> c end)
         |> Enum.reduce(0, fn player, acc ->
           Client.update(%{player | player_number: acc}, :client_updated_battlestatus)
           acc + 1
         end)
       end
     end
+  end
+
+  # At this stage quantum mode will set all players in a team to have the same shared
+  # commander
+  defp fix_ids(%{quantum_mode?: true} = state) do
+    list_players(state)
+    |> Enum.reject(fn player_client ->
+      player_client.player_number == player_client.team_number
+    end)
+    |> Enum.each(fn player_client ->
+      Client.update(
+        %{player_client | player_number: player_client.team_number},
+        :client_updated_battlestatus
+      )
+    end)
   end
 
   @spec afk_check_update(map()) :: map()
@@ -1144,7 +1183,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       |> Enum.each(fn user_id ->
         Lobby.force_change_client(state.coordinator_id, user_id, %{player: false})
 
-        CacheUser.send_direct_message(
+        Chat.send_direct_message(
           state.coordinator_id,
           user_id,
           "You were AFK while waiting for a game and have been moved to spectators."
@@ -1169,7 +1208,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
           %{state | afk_check_list: [], afk_check_at: nil}
 
-        _ ->
+        _remaining ->
           state
       end
     end
@@ -1179,43 +1218,47 @@ defmodule Teiserver.Coordinator.ConsulServer do
 
   defp player_count_changed(state) do
     if get_player_count(state) < get_max_player_count(state) do
-      [userid | _] = get_queue(state)
+      [userid | _rest] = get_queue(state)
 
-      existing = Client.get_client_by_id(userid)
-
-      new_client =
-        Map.merge(existing, %{
-          player: true,
-          ready: false,
-          unready_at: System.system_time(:millisecond)
-        })
-
-      case request_user_change_status(new_client, existing, state) do
-        {true, allowed_client} ->
-          # Sometimes people get added and SPADS thinks they need to go, this delay might help
-          :timer.sleep(100)
-
-          ChatLib.sayprivateex(
-            state.coordinator_id,
-            userid,
-            "#{new_client.name} You were at the front of the queue, you are now a player.",
-            state.lobby_id
-          )
-
-          if Config.get_user_config_cache(userid, "teiserver.Discord notifications") do
-            if Config.get_user_config_cache(userid, "teiserver.Notify - Exited the queue") do
-              Communication.send_discord_dm(
-                userid,
-                "You have reached the front of the queue and are now a player."
-              )
-            end
-          end
-
+      case Client.get_client_by_id(userid) do
+        nil ->
           send(self(), {:dequeue_user, userid})
-          Client.update(allowed_client, :client_updated_battlestatus)
 
-        {false, _} ->
-          :ok
+        existing ->
+          new_client =
+            Map.merge(existing, %{
+              player: true,
+              ready: false,
+              unready_at: System.system_time(:millisecond)
+            })
+
+          case request_user_change_status(new_client, existing, state) do
+            {true, allowed_client} ->
+              # Sometimes people get added and SPADS thinks they need to go, this delay might help
+              :timer.sleep(100)
+
+              ChatLib.sayprivateex(
+                state.coordinator_id,
+                userid,
+                "#{new_client.name} You were at the front of the queue, you are now a player.",
+                state.lobby_id
+              )
+
+              if Config.get_user_config_cache(userid, "teiserver.Discord notifications") do
+                if Config.get_user_config_cache(userid, "teiserver.Notify - Exited the queue") do
+                  Communication.send_discord_dm(
+                    userid,
+                    "You have reached the front of the queue and are now a player."
+                  )
+                end
+              end
+
+              send(self(), {:dequeue_user, userid})
+              Client.update(allowed_client, :client_updated_battlestatus)
+
+            {false, _client} ->
+              :ok
+          end
       end
     end
   end
@@ -1249,7 +1292,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     min(state.host_teamcount * state.host_teamsize, state.player_limit)
   end
 
-  @spec list_player_ids(map()) :: [T.userid()]
+  @spec list_player_ids(map()) :: [User.id()]
   def list_player_ids(state) do
     list_players(state)
     |> Enum.map(fn x ->
@@ -1279,7 +1322,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       nil ->
         []
 
-      _ ->
+      _list ->
         member_list
         |> Enum.map(fn userid -> Client.get_client_by_id(userid) end)
         # credo:disable-for-lines:2 Credo.Check.Refactor.FilterFilter
@@ -1295,14 +1338,14 @@ defmodule Teiserver.Coordinator.ConsulServer do
   end
 
   @spec get_user(String.t() | integer(), map()) :: integer() | nil
-  def get_user(id, _) when is_integer(id), do: id
-  def get_user("", _), do: nil
-  def get_user("#" <> id, _), do: int_parse(id)
+  def get_user(id, _state) when is_integer(id), do: id
+  def get_user("", _state), do: nil
+  def get_user("#" <> id, _state), do: int_parse(id)
 
   def get_user(name, state) do
     name = String.downcase(name)
 
-    case CacheUser.get_userid(name) do
+    case Account.get_userid_from_name(name) do
       nil ->
         # Try partial search of players in lobby
         battle = Lobby.get_lobby(state.lobby_id)
@@ -1310,14 +1353,14 @@ defmodule Teiserver.Coordinator.ConsulServer do
         found =
           Client.list_clients(battle.players)
           |> Enum.filter(fn client ->
-            String.contains?(String.downcase(client.name), name)
+            client.name |> String.downcase() |> String.contains?(name)
           end)
 
         case found do
-          [first | _] ->
+          [first | _rest] ->
             first.userid
 
-          _ ->
+          _empty ->
             nil
         end
 
@@ -1326,7 +1369,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     end
   end
 
-  # @spec say_message(T.userid(), String.t(), map()) :: map()
+  # @spec say_message(User.id(), String.t(), map()) :: map()
   # def say_message(senderid, msg, state) do
   #   Lobby.say(senderid, msg, state.lobby_id)
   #   state
@@ -1345,7 +1388,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
   @spec log_command(map(), map()) :: map()
   def log_command(cmd, state) do
     message = "$ " <> command_as_message(cmd)
-    sender = CacheUser.get_user_by_id(cmd.senderid)
+    sender = Account.get_user_by_id(cmd.senderid)
     ChatLib.persist_message(sender, message, state.lobby_id, :say)
     state
   end
@@ -1375,15 +1418,11 @@ defmodule Teiserver.Coordinator.ConsulServer do
       coordinator_id: Coordinator.get_coordinator_userid(),
       lobby_id: lobby_id,
       host_id: founder_id,
-      lobby_policy_id: nil,
-      tournament_lobby: false,
       gatekeeper: "default",
       minimum_rating_to_play: 0,
       maximum_rating_to_play: 1000,
       minimum_rank_to_play: 0,
       maximum_rank_to_play: 1000,
-      minimum_uncertainty_to_play: 0,
-      maximum_uncertainty_to_play: 1000,
       minimum_skill_to_play: 0,
       maximum_skill_to_play: 1000,
       level_to_spectate: 0,
@@ -1394,7 +1433,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       welcome_message: nil,
       join_queue: [],
       low_priority_join_queue: [],
-      started_at: Timex.now(),
+      started_at: DateTime.utc_now(),
       approved_users: [],
       host_bosses: [],
       host_preset: nil,
@@ -1406,6 +1445,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
       afk_check_list: [],
       afk_check_at: nil,
       last_seen_map: %{},
+      quantum_mode?: false,
 
       # Toggle with Coordinator.cast_consul(lobby_id, {:put, :unready_can_play, true})
       unready_can_play: false,
@@ -1429,27 +1469,44 @@ defmodule Teiserver.Coordinator.ConsulServer do
     join_queue =
       state.join_queue
       |> Enum.filter(fn userid ->
-        client = Client.get_client_by_id(userid) || %{player: false}
-        client.player == false
+        case Client.get_client_by_id(userid) do
+          %{player: false} -> true
+          _other -> false
+        end
       end)
 
     low_priority_join_queue =
       state.low_priority_join_queue
       |> Enum.filter(fn userid ->
-        client = Client.get_client_by_id(userid) || %{player: false}
-        client.player == false
+        case Client.get_client_by_id(userid) do
+          %{player: false} -> true
+          _other -> false
+        end
       end)
 
     %{state | join_queue: join_queue, low_priority_join_queue: low_priority_join_queue}
     |> queue_size_changed()
   end
 
-  @spec get_queue(map()) :: [T.userid()]
+  # In tests this can lead to generating foreign key issues so we don't do this in tests
+  # but the function we are wrapping is tested elsewhere.
+  # The error happens because when a test is closed down the relevant match
+  # entry from the database is removed and we still try to insert this generating:
+  # ** (Ecto.ConstraintError) constraint error when attempting to insert struct:
+  #
+  #   * "teiserver_lobby_messages_user_id_fkey" (foreign_key_constraint)
+  defp maybe_persist_system_message(message, lobby_id) do
+    if not Application.get_env(:teiserver, Teiserver)[:test_mode] do
+      ChatLib.persist_system_message(message, lobby_id)
+    end
+  end
+
+  @spec get_queue(map()) :: [User.id()]
   def get_queue(state) do
     state.join_queue ++ state.low_priority_join_queue
   end
 
-  @impl true
+  @impl GenServer
   @spec init(map()) :: {:ok, map()}
   def init(opts) do
     lobby_id = opts[:lobby_id]
@@ -1459,7 +1516,7 @@ defmodule Teiserver.Coordinator.ConsulServer do
     Logger.metadata(request_id: "ConsulServer##{lobby_id}")
 
     # Update the queue pids cache to point to this process
-    Horde.Registry.register(
+    Registry.register(
       Teiserver.ConsulRegistry,
       lobby_id,
       lobby_id

@@ -1,8 +1,10 @@
 defmodule Teiserver.Telemetry.AnonPropertyLib do
   @moduledoc false
-  use TeiserverWeb, :library
+
   alias Teiserver.Telemetry
-  alias Teiserver.Telemetry.{AnonProperty, AnonPropertyQueries}
+  alias Teiserver.Telemetry.AnonProperty
+  alias Teiserver.Telemetry.AnonPropertyQueries
+  use TeiserverWeb, :library
 
   # Functions
   @spec icon :: String.t()
@@ -20,7 +22,7 @@ defmodule Teiserver.Telemetry.AnonPropertyLib do
       hash: hash,
       property_type_id: property_type_id,
       value: value,
-      last_updated: Timex.now()
+      last_updated: DateTime.utc_now()
     })
   end
 

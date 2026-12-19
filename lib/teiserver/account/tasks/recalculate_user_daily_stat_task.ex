@@ -3,14 +3,14 @@ defmodule Teiserver.Account.RecalculateUserDailyStatTask do
   Goes through every user that logged on in the last 24 hours (it's meant to run every 12 hours)
   and cache certain values from server day logs
   """
-  use Oban.Worker, queue: :cleanup
 
-  alias Teiserver.Repo
-  import Ecto.Query, warn: false
   alias Teiserver.Account
   alias Teiserver.Logging.UserActivityDayLog
+  alias Teiserver.Repo
 
-  # Teiserver.Account.RecalculateUserDailyStatTask.perform(nil)
+  use Oban.Worker, queue: :cleanup
+
+  import Ecto.Query, warn: false
 
   @empty_row %{
     menu: 0,
@@ -21,19 +21,16 @@ defmodule Teiserver.Account.RecalculateUserDailyStatTask do
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
-  def perform(_) do
+  def perform(_job) do
     start_date =
-      Timex.now()
-      |> Timex.shift(hours: -26)
-      |> Timex.to_unix()
-
-    start_date = round(start_date / 60)
+      DateTime.utc_now()
+      |> DateTime.shift(hour: -26)
 
     user_ids =
       Account.list_users(
         search: [
-          data_greater_than: {"last_login_mins", start_date |> to_string()},
-          data_equal: {"bot", "false"},
+          last_login_after: start_date,
+          not_has_role: "Bot",
           smurf_of: false
         ],
         limit: :infinity,
@@ -51,16 +48,16 @@ defmodule Teiserver.Account.RecalculateUserDailyStatTask do
         |> Enum.map(&convert_to_user_log/1)
         |> List.flatten()
         |> Enum.group_by(
-          fn {userid, _} ->
+          fn {userid, _user_data} ->
             userid
           end,
-          fn {_, user_data} ->
+          fn {_userid, user_data} ->
             user_data
           end
         )
-        |> Enum.filter(fn {userid, _} ->
+        |> Enum.filter(fn {userid, _data_rows} ->
           if Enum.member?(user_ids, userid) do
-            Account.get_username(userid) != nil
+            Account.get_username_by_id(userid) != nil
           end
         end)
         |> Enum.each(fn {userid, data_rows} ->

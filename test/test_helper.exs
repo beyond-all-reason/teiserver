@@ -2,13 +2,8 @@ ExUnit.start()
 Ecto.Adapters.SQL.Sandbox.mode(Teiserver.Repo, :manual)
 
 alias Teiserver.Repo
-alias Central.Helpers.GeneralTestLib
 
 :ok = Ecto.Adapters.SQL.Sandbox.checkout(Repo, sandbox: false)
-
-if not GeneralTestLib.seeded?() do
-  GeneralTestLib.seed()
-  Teiserver.TeiserverTestLib.seed()
-end
+{:ok, _pid} = Swoosh.Adapters.Sandbox.Storage.start_link([])
 
 Ecto.Adapters.SQL.Sandbox.checkin(Repo)

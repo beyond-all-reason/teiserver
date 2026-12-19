@@ -1,13 +1,15 @@
 defmodule Teiserver.Admin.AdminLib do
   @moduledoc false
+
+  alias Teiserver.Account.Auth
   use TeiserverWeb, :library
 
   @spec colours :: atom
-  def colours(), do: :info2
+  def colours, do: :info2
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-user-circle"
+  def icon, do: "fa-user-circle"
 
   @spec authorize(any, Plug.Conn.t(), atom) :: boolean
-  def authorize(_, conn, _), do: Teiserver.Account.AuthLib.allow?(conn, "Admin")
+  def authorize(_action, conn, _params), do: Auth.allow?(conn, "Admin")
 end

@@ -1,15 +1,22 @@
 defmodule TeiserverWeb.Moderation.ReportController do
   @moduledoc false
+
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.CodeOfConductData
+  alias Teiserver.Account.UserLib
+  alias Teiserver.Moderation
+  alias Teiserver.Moderation.Report
+  alias Teiserver.Moderation.ReportLib
+  alias Teiserver.Moderation.Response
+
   use TeiserverWeb, :controller
 
-  alias Teiserver.{Moderation, Account}
-  alias Teiserver.Account.UserLib
-  alias Teiserver.Moderation.{Report, ReportLib, Response}
-
   plug Bodyguard.Plug.Authorize,
-    policy: Teiserver.Moderation.Report,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
+    policy: Report,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Auth, :current_user}
 
   plug(AssignPlug,
     site_menu_active: "moderation",
@@ -23,7 +30,7 @@ defmodule TeiserverWeb.Moderation.ReportController do
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def index(conn, params) do
-    page = params["page"] - 1
+    page = params["page"]
     limit = params["limit"]
 
     search_args = [
@@ -119,7 +126,7 @@ defmodule TeiserverWeb.Moderation.ReportController do
         fn r ->
           r.action
         end,
-        fn _ ->
+        fn _report ->
           1
         end
       )
@@ -150,58 +157,64 @@ defmodule TeiserverWeb.Moderation.ReportController do
   def user(conn, %{"id" => id}) do
     user = Account.get_user(id)
 
-    reports_made =
-      Moderation.list_reports(
-        search: [
-          reporter_id: user.id
-        ],
-        preload: [
-          :reporter,
-          :target
-        ],
-        order_by: "Newest first",
-        limit: :infinity
-      )
+    if user do
+      reports_made =
+        Moderation.list_reports(
+          search: [
+            reporter_id: user.id
+          ],
+          preload: [
+            :reporter,
+            :target
+          ],
+          order_by: "Newest first",
+          limit: :infinity
+        )
 
-    reports_against =
-      Moderation.list_reports(
-        search: [
-          target_id: user.id
-        ],
-        preload: [
-          :reporter,
-          :target
-        ],
-        order_by: "Newest first",
-        limit: :infinity
-      )
+      reports_against =
+        Moderation.list_reports(
+          search: [
+            target_id: user.id
+          ],
+          preload: [
+            :reporter,
+            :target
+          ],
+          order_by: "Newest first",
+          limit: :infinity
+        )
 
-    actions =
-      Moderation.list_actions(
-        search: [
-          target_id: user.id
-        ],
-        order_by: "Most recently inserted first",
-        limit: :infinity
-      )
+      actions =
+        Moderation.list_actions(
+          search: [
+            target_id: user.id
+          ],
+          order_by: "Most recently inserted first",
+          limit: :infinity
+        )
 
-    user
-    |> UserLib.make_favourite()
-    |> insert_recently(conn)
+      user
+      |> UserLib.make_favourite()
+      |> insert_recently(conn)
 
-    stats = Account.get_user_stat_data(user.id)
+      stats = Account.get_user_stat_data(user.id)
 
-    conn
-    |> assign(:restrictions_lists, Teiserver.Account.UserLib.list_restrictions())
-    |> assign(:coc_lookup, Teiserver.Account.CodeOfConductData.flat_data())
-    |> assign(:user, user)
-    |> assign(:reports_made, reports_made)
-    |> assign(:reports_against, reports_against)
-    |> assign(:actions, actions)
-    |> assign(:stats, stats)
-    |> assign(:section_menu_active, "show")
-    |> add_breadcrumb(name: "Show: #{user.name}", url: conn.request_path)
-    |> render("user.html")
+      conn
+      |> assign(:restrictions_lists, UserLib.list_restrictions())
+      |> assign(:coc_lookup, CodeOfConductData.flat_data())
+      |> assign(:user, user)
+      |> assign(:reports_made, reports_made)
+      |> assign(:reports_against, reports_against)
+      |> assign(:actions, actions)
+      |> assign(:stats, stats)
+      |> assign(:section_menu_active, "show")
+      |> add_breadcrumb(name: "Show: #{user.name}", url: conn.request_path)
+      |> render("user.html")
+    else
+      conn
+      |> put_flash(:info, "No user.")
+      |> redirect(to: ~p"/moderation/report")
+    end
   end
 
   @spec new(Plug.Conn.t(), map()) :: Plug.Conn.t()
@@ -220,7 +233,7 @@ defmodule TeiserverWeb.Moderation.ReportController do
       {:ok, _report} ->
         conn
         |> put_flash(:info, "Report created successfully.")
-        |> redirect(to: Routes.moderation_report_path(conn, :index))
+        |> redirect(to: ~p"/moderation/report")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         conn
@@ -246,12 +259,12 @@ defmodule TeiserverWeb.Moderation.ReportController do
           {:ok, _response} ->
             conn
             |> put_flash(:info, "Response created successfully.")
-            |> redirect(to: Routes.moderation_report_path(conn, :show, id))
+            |> redirect(to: ~p"/moderation/report/#{id}")
 
           {:error, %Ecto.Changeset{} = _changeset} ->
             conn
             |> put_flash(:danger, "Error creating response.")
-            |> redirect(to: Routes.moderation_report_path(conn, :show, id))
+            |> redirect(to: ~p"/moderation/report/#{id}")
         end
 
       response ->
@@ -259,12 +272,12 @@ defmodule TeiserverWeb.Moderation.ReportController do
           {:ok, _response} ->
             conn
             |> put_flash(:info, "Response updated successfully.")
-            |> redirect(to: Routes.moderation_report_path(conn, :show, id))
+            |> redirect(to: ~p"/moderation/report/#{id}")
 
           {:error, %Ecto.Changeset{} = _changeset} ->
             conn
             |> put_flash(:danger, "Error updating response.")
-            |> redirect(to: Routes.moderation_report_path(conn, :show, id))
+            |> redirect(to: ~p"/moderation/report/#{id}")
         end
     end
   end
@@ -278,7 +291,7 @@ defmodule TeiserverWeb.Moderation.ReportController do
     conn
     |> assign(:report, report)
     |> assign(:changeset, changeset)
-    |> add_breadcrumb(name: "Edit: #{report.name}", url: conn.request_path)
+    |> add_breadcrumb(name: "Edit: #{report.id}", url: conn.request_path)
     |> render("edit.html")
   end
 
@@ -290,7 +303,7 @@ defmodule TeiserverWeb.Moderation.ReportController do
       {:ok, _report} ->
         conn
         |> put_flash(:info, "Report updated successfully.")
-        |> redirect(to: Routes.moderation_report_path(conn, :index))
+        |> redirect(to: ~p"/moderation/report")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         conn
@@ -308,7 +321,7 @@ defmodule TeiserverWeb.Moderation.ReportController do
       {:ok, _report} ->
         conn
         |> put_flash(:info, "Report closed successfully.")
-        |> redirect(to: Routes.moderation_report_path(conn, :index))
+        |> redirect(to: ~p"/moderation/report")
 
       {:error, %Ecto.Changeset{}} ->
         conn
@@ -325,7 +338,7 @@ defmodule TeiserverWeb.Moderation.ReportController do
       {:ok, _report} ->
         conn
         |> put_flash(:info, "Report re-opened successfully.")
-        |> redirect(to: Routes.moderation_report_path(conn, :index))
+        |> redirect(to: ~p"/moderation/report")
 
       {:error, %Ecto.Changeset{}} ->
         conn
@@ -346,6 +359,6 @@ defmodule TeiserverWeb.Moderation.ReportController do
 
     conn
     |> put_flash(:info, "Report deleted successfully.")
-    |> redirect(to: Routes.moderation_report_path(conn, :index))
+    |> redirect(to: ~p"/moderation/report")
   end
 end

@@ -1,6 +1,11 @@
 defmodule TeiserverWeb.Tachyon.MessagingTest do
-  use TeiserverWeb.ConnCase, async: false
+  alias Teiserver.AssetFixtures
+  alias Teiserver.Chat.DirectMessageQueries
+  alias Teiserver.Chat.LobbyMessageQueries
+  alias Teiserver.Chat.PartyMessageQueries
+  alias Teiserver.Repo
   alias Teiserver.Support.Tachyon
+  use TeiserverWeb.ConnCase, async: false
 
   defp setup_clients(_context) do
     {:ok, sender} = Tachyon.setup_client()
@@ -152,12 +157,25 @@ defmodule TeiserverWeb.Tachyon.MessagingTest do
                Tachyon.recv_message!(ctx.receiver_client)
     end
 
+    test "direct messages are persisted", ctx do
+      assert %{"status" => "success"} =
+               Tachyon.send_dm!(ctx.sender_client, "GL HF", ctx.receiver.id)
+
+      assert [msg] =
+               DirectMessageQueries.direct_messages()
+               |> DirectMessageQueries.where_from_id(ctx.sender.id)
+               |> DirectMessageQueries.where_to_id(ctx.receiver.id)
+               |> Repo.all()
+
+      assert msg.content == "GL HF"
+    end
+
     test "messaging in party", ctx do
       {:ok, invited} = Tachyon.setup_client()
       assert %{"status" => "success"} = Tachyon.subscribe_messaging!(ctx.receiver_client)
       assert %{"status" => "success"} = Tachyon.subscribe_messaging!(invited[:client])
 
-      %{"status" => "success", "data" => %{"partyId" => party_id}} =
+      %{"status" => "success", "data" => %{"party" => %{"id" => party_id}}} =
         Tachyon.create_party!(ctx.sender_client)
 
       %{"status" => "success"} = Tachyon.invite_to_party!(ctx.sender_client, ctx.receiver.id)
@@ -183,6 +201,61 @@ defmodule TeiserverWeb.Tachyon.MessagingTest do
              }
 
       assert {:error, :timeout} = Tachyon.recv_message(invited[:client])
+
+      assert [msg] =
+               PartyMessageQueries.party_messages()
+               |> PartyMessageQueries.where_user_id(ctx.sender.id)
+               |> PartyMessageQueries.where_party_id(party_id)
+               |> Repo.all()
+
+      assert msg.content == "hello party"
+    end
+
+    test "messaging in lobby must be in lobby", ctx do
+      %{"status" => "failed", "reason" => "invalid_request"} =
+        Tachyon.send_lobby_message(ctx.sender_client, "hello lobby")
+    end
+
+    test "messaging in lobby", ctx do
+      AssetFixtures.create_game(%{name: "test-lobby-game", in_matchmaking: true})
+      AssetFixtures.create_engine(%{name: "test-lobby-engine", in_matchmaking: true})
+
+      lobby_data = %{
+        name: "test lobby",
+        map_name: "test-map",
+        ally_team_config: Tachyon.mk_ally_team_config(2, 1),
+        game_options: %{"foo" => "bar"}
+      }
+
+      %{"status" => "success", "data" => data} =
+        Tachyon.create_lobby!(ctx.sender_client, lobby_data)
+
+      lobby_id = data["id"]
+      Tachyon.join_lobby!(ctx.receiver_client, lobby_id)
+      %{"commandId" => "lobby/updated"} = Tachyon.recv_message!(ctx.sender_client)
+
+      assert %{"status" => "success"} = Tachyon.subscribe_messaging!(ctx.receiver_client)
+      %{"status" => "success"} = Tachyon.send_lobby_message(ctx.sender_client, "hello lobby")
+
+      %{"commandId" => "messaging/received", "data" => data} =
+        Tachyon.recv_message!(ctx.receiver_client)
+
+      assert data["message"] == "hello lobby"
+
+      assert data["source"] == %{
+               "lobbyId" => lobby_id,
+               "type" => "lobby",
+               "userId" => to_string(ctx.sender.id)
+             }
+
+      assert [msg] =
+               LobbyMessageQueries.lobby_messages()
+               |> LobbyMessageQueries.where_lobby_id(lobby_id)
+               |> LobbyMessageQueries.where_user_id(ctx.sender.id)
+               |> Repo.all()
+
+      assert msg.content == "hello lobby"
+      assert msg.match_id == nil
     end
   end
 end

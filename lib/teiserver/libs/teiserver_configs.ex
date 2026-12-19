@@ -1,5 +1,13 @@
 defmodule Teiserver.TeiserverConfigs do
   @moduledoc false
+
+  alias Ecto.Type
+  alias Teiserver.Account
+  alias Teiserver.Lobby
+  alias Teiserver.Matchmaking
+  alias Teiserver.Party
+  alias Teiserver.Player.LoginQueue
+
   import Teiserver.Config, only: [add_site_config_type: 1]
 
   @spec teiserver_configs :: any
@@ -11,7 +19,6 @@ defmodule Teiserver.TeiserverConfigs do
     moderation_configs()
     discord_configs()
     lobby_configs()
-    debugging_configs()
     profile_configs()
     rating_configs()
     tachyon_configs()
@@ -70,15 +77,6 @@ defmodule Teiserver.TeiserverConfigs do
     })
 
     add_site_config_type(%{
-      key: "teiserver.Inform of new accolades",
-      section: "Accolades",
-      type: "boolean",
-      permissions: ["Server"],
-      description: "When set to true, players will be informed when they get a new accolade",
-      default: false
-    })
-
-    add_site_config_type(%{
       key: "teiserver.Accolade gift limit",
       section: "Accolades",
       type: "integer",
@@ -100,7 +98,7 @@ defmodule Teiserver.TeiserverConfigs do
       key: "teiserver.Require email verification",
       section: "Registrations",
       type: "boolean",
-      permissions: ["admin.dev.developer"],
+      permissions: ["Server"],
       description: "When enabled, users must verify their account via email",
       default: true
     })
@@ -109,7 +107,7 @@ defmodule Teiserver.TeiserverConfigs do
       key: "teiserver.Enable registrations",
       section: "Registrations",
       type: "boolean",
-      permissions: ["admin.dev.developer"],
+      permissions: ["Server"],
       description: "Allows users to register",
       default: true
     })
@@ -118,7 +116,7 @@ defmodule Teiserver.TeiserverConfigs do
       key: "teiserver.Require Chobby registration",
       section: "Registrations",
       type: "boolean",
-      permissions: ["admin.dev.developer"],
+      permissions: ["Server"],
       description: "Prevents users registering with anything other than Chobby",
       default: false
     })
@@ -133,12 +131,13 @@ defmodule Teiserver.TeiserverConfigs do
     })
 
     add_site_config_type(%{
-      key: "teiserver.Require Chobby login",
+      key: "teiserver.Manual validation email address",
       section: "Registrations",
-      type: "boolean",
-      permissions: ["admin.dev.developer"],
-      description: "Prevents users logging in with anything other than Chobby",
-      default: false
+      type: "string",
+      permissions: ["Admin"],
+      description:
+        "Email address to include in the user-visible error message, when manual validation is needed.",
+      default: ""
     })
 
     add_site_config_type(%{
@@ -153,7 +152,7 @@ defmodule Teiserver.TeiserverConfigs do
     })
   end
 
-  defp moderation_configs() do
+  defp moderation_configs do
     add_site_config_type(%{
       key: "teiserver.Warning acknowledge prompt",
       section: "Moderation",
@@ -182,15 +181,6 @@ defmodule Teiserver.TeiserverConfigs do
     })
 
     add_site_config_type(%{
-      key: "teiserver.Require HW data to play",
-      section: "Moderation",
-      type: "boolean",
-      permissions: ["Admin"],
-      description: "Prevents someone from being a player if they don't have a HW hash yet.",
-      default: false
-    })
-
-    add_site_config_type(%{
       key: "teiserver.Require Chobby data to play",
       section: "Moderation",
       type: "boolean",
@@ -198,25 +188,165 @@ defmodule Teiserver.TeiserverConfigs do
       description: "Prevents someone from being a player if they don't have a Chobby key yet.",
       default: false
     })
-  end
 
-  defp legacy_protocol_configs() do
     add_site_config_type(%{
-      key: "teiserver.Spring flood rate limit count",
-      section: "Legacy protocol",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The number of commands required to trip flood protection for Spring",
-      default: 20
+      key: "teiserver.Email domain blocklist URL",
+      section: "Moderation",
+      type: "string",
+      permissions: ["Moderator"],
+      description: "URL of raw, newline-separated file with blocked email domains"
     })
 
     add_site_config_type(%{
-      key: "teiserver.Spring flood rate window size",
+      key: "teiserver.VPN blocklist URL",
+      section: "Moderation",
+      type: "string",
+      permissions: ["Moderator"],
+      description: "URL of raw, newline-separated file with blocked IP ranges"
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.External IP check enabled",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Admin"],
+      description: "Enable/disable external IP check",
+      default: false
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.External IP check endpoint",
+      section: "ExternalIP",
+      type: "string",
+      permissions: ["Admin"],
+      description: "API endpoint URL for external IP checks",
+      default: ""
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.External IP check key",
+      section: "ExternalIP",
+      type: "string",
+      permissions: ["Admin"],
+      description: "API key for external ip check",
+      default: ""
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.external_ip_ban_is_abuser",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Moderator"],
+      description: "Blacklist is_abuser on external ip checks",
+      default: true
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.external_ip_ban_is_bogon",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Moderator"],
+      description: "Blacklist is_bogon on external ip checks",
+      default: false
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.external_ip_ban_is_crawler",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Moderator"],
+      description: "Blacklist is_crawler on external ip checks",
+      default: true
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.external_ip_ban_is_datacenter",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Moderator"],
+      description: "Blacklist is_datacenter on external ip checks",
+      default: true
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.external_ip_ban_is_proxy",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Moderator"],
+      description: "Blacklist is_proxy on external ip checks",
+      default: true
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.external_ip_ban_is_tor",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Moderator"],
+      description: "Blacklist is_tor on external ip checks",
+      default: true
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.external_ip_ban_is_vpn",
+      section: "ExternalIP",
+      type: "boolean",
+      permissions: ["Moderator"],
+      description: "Blacklist is_vpn on external ip checks",
+      default: true
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.New player cutoff",
+      section: "Moderation",
+      type: "integer",
+      permissions: ["Moderator"],
+      description:
+        "Number of hours after which an account is no longer considered a new account for purposes of automod actions",
+      default: 30
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.Outstanding report max age",
+      section: "Moderation",
+      type: "integer",
+      permissions: ["Moderator"],
+      default: 31,
+      description:
+        "The maximum age of an outstanding report before it falls off the default filter"
+    })
+  end
+
+  defp legacy_protocol_configs do
+    add_site_config_type(%{
+      key: "teiserver.Spring rate limit per minute",
       section: "Legacy protocol",
       type: "integer",
       permissions: ["Admin"],
-      description: "The size of the window in seconds for flood protection to trip for Spring",
-      default: 6
+      description: "Maximum commands per minute per connection.",
+      default: 200
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.Spring telemetry rate limit per minute",
+      section: "Legacy protocol",
+      type: "integer",
+      permissions: ["Admin"],
+      description:
+        "Maximum unauthenticated telemetry commands per minute per connection. " <>
+          "Authenticated users are not affected by this limit.",
+      default: 30
+    })
+
+    add_site_config_type(%{
+      key: "teiserver.Spring max message buffer size",
+      section: "Legacy protocol",
+      type: "integer",
+      permissions: ["Admin"],
+      description:
+        "Maximum size in bytes for the per-connection partial message buffer. " <>
+          "Data exceeding this limit is dropped. Prevents memory exhaustion from " <>
+          "clients sending data without newlines.",
+      default: 64 * 1024
     })
 
     add_site_config_type(%{
@@ -248,7 +378,7 @@ defmodule Teiserver.TeiserverConfigs do
     })
 
     add_site_config_type(%{
-      key: "teiserver.Sprint TCP Server max heap size",
+      key: "teiserver.Spring TCP Server max heap size",
       section: "Legacy protocol",
       type: "integer",
       permissions: ["Server"],
@@ -258,7 +388,7 @@ defmodule Teiserver.TeiserverConfigs do
     })
   end
 
-  defp login_configs() do
+  defp login_configs do
     add_site_config_type(%{
       key: "system.Login limit count",
       section: "Login",
@@ -297,7 +427,9 @@ defmodule Teiserver.TeiserverConfigs do
       description: "The cap for number of concurrent users",
       default: 1000,
       value_label: "",
-      update_callback: fn rate -> Teiserver.Account.set_login_limit(rate) end
+      update_callback: fn rate ->
+        Account.set_login_limit(rate)
+      end
     })
 
     add_site_config_type(%{
@@ -305,10 +437,11 @@ defmodule Teiserver.TeiserverConfigs do
       section: "Login",
       type: "integer",
       permissions: ["Admin"],
-      description: "How many user per seconds should be able to log in",
+      description: "Regular logins allowed per second. Set to 0 to pause the queue.",
       default: 2,
       value_label: "",
-      update_callback: fn rate -> Teiserver.Account.reset_login_rate_limiter(rate) end
+      validate: &validate_login_rate/1,
+      update_callback: fn rate -> Account.reset_login_rate_limiter(rate) end
     })
 
     add_site_config_type(%{
@@ -322,7 +455,14 @@ defmodule Teiserver.TeiserverConfigs do
     })
   end
 
-  defp lobby_configs() do
+  defp validate_login_rate(value) do
+    case Type.cast(:integer, String.trim(to_string(value))) do
+      {:ok, rate} when rate >= 0 -> {:ok, rate}
+      _other -> {:error, "must be a non-negative integer"}
+    end
+  end
+
+  defp lobby_configs do
     add_site_config_type(%{
       key: "teiserver.Uncertainty required to show rating",
       section: "Lobbies",
@@ -330,16 +470,6 @@ defmodule Teiserver.TeiserverConfigs do
       permissions: ["Admin"],
       description: "The maximum value uncertainty can be before in-game rating is shown ",
       default: 10
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Allow tournament command",
-      section: "Lobbies",
-      type: "boolean",
-      permissions: ["Admin"],
-      description:
-        "When set to true, the $tournament command will be able to be used. When disabled it can still be used but only to turn off tournament mode.",
-      default: false
     })
 
     add_site_config_type(%{
@@ -463,7 +593,7 @@ defmodule Teiserver.TeiserverConfigs do
       description:
         "It seems that the lobby views are very cpu hungry when lobby count is high. This is an attempt to troubleshoot and live disabling it.",
       default: false,
-      update_callback: &Teiserver.Lobby.disable_live_lobby_feature(&1)
+      update_callback: &Lobby.disable_live_lobby_feature(&1)
     })
 
     add_site_config_type(%{
@@ -474,27 +604,18 @@ defmodule Teiserver.TeiserverConfigs do
       description: "If enabled unranked lobbies can have rating and rank restrictions set.",
       default: true
     })
+
+    add_site_config_type(%{
+      key: "lobby.Maximum lobby name length",
+      section: "Lobbies",
+      type: "integer",
+      permissions: ["Admin"],
+      description: "Maximum length of lobby name that can be provided by the user.",
+      default: 70
+    })
   end
 
-  defp discord_configs() do
-    add_site_config_type(%{
-      key: "teiserver.Bridge from discord",
-      section: "Discord",
-      type: "boolean",
-      permissions: ["Moderator"],
-      description: "Enables bridging from discord to in-lobby channels",
-      default: true
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Bridge from server",
-      section: "Discord",
-      type: "boolean",
-      permissions: ["Moderator"],
-      description: "Enables bridging from in-lobby channels to discord",
-      default: true
-    })
-
+  defp discord_configs do
     add_site_config_type(%{
       key: "teiserver.Bridge player numbers",
       section: "Discord",
@@ -503,144 +624,10 @@ defmodule Teiserver.TeiserverConfigs do
       description: "Enables bridging of channel names to discord",
       default: true
     })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #main",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to bridge with #main"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #newbies",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to bridge with #newbies"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #promote",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to bridge for promoting games"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #overwatch-reports",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to post overwatch specific reports"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #moderation-reports",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to post moderation-reports"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #moderation-actions",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to post moderation-actions"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #server-updates",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to post server updates"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord channel #telemetry-infologs",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel to post infologs"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord forum #gdt-discussion",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the forum for starting GDT discussions"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord forum #gdt-voting",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the forum for starting GDT voting"
-    })
-
-    # User number channels
-    add_site_config_type(%{
-      key: "teiserver.Discord counter clients",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel broadcasting client count"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord counter players",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel broadcasting player count"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord counter matches",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel broadcasting match count"
-    })
-
-    add_site_config_type(%{
-      key: "teiserver.Discord counter lobbies",
-      section: "Discord",
-      type: "integer",
-      permissions: ["Admin"],
-      description: "The discord ID for the channel broadcasting lobby count"
-    })
-  end
-
-  @spec debugging_configs :: :ok
-  def debugging_configs() do
-    add_site_config_type(%{
-      key: "debug.Print outgoing messages",
-      section: "Debug",
-      type: "boolean",
-      default: false,
-      permissions: ["Admin"],
-      description: "Print all outgoing messages"
-    })
-
-    add_site_config_type(%{
-      key: "debug.Print incoming messages",
-      section: "Debug",
-      type: "boolean",
-      default: false,
-      permissions: ["Admin"],
-      description: "Print all incoming messages"
-    })
   end
 
   @spec profile_configs() :: :ok
-  def profile_configs() do
+  def profile_configs do
     add_site_config_type(%{
       key: "profile.Rank method",
       section: "Profiles",
@@ -648,7 +635,7 @@ defmodule Teiserver.TeiserverConfigs do
       default: "Role",
       permissions: ["Admin"],
       description: "The value used to assign rank icons at login",
-      opts: [choices: ["Leaderboard rating", "Rating value", "Playtime", "Role"]]
+      opts: [choices: ["Leaderboard rating", "Playtime", "Role"]]
     })
 
     add_site_config_type(%{
@@ -737,8 +724,9 @@ defmodule Teiserver.TeiserverConfigs do
   end
 
   defp tachyon_configs do
-    Teiserver.Tachyon.setup_site_configs()
-    Teiserver.Party.setup_site_configs()
+    Party.setup_site_configs()
+    LoginQueue.setup_site_configs()
+    Matchmaking.setup_site_configs()
     :ok
   end
 end

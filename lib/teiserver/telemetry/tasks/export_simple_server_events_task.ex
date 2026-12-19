@@ -1,8 +1,9 @@
 defmodule Teiserver.Telemetry.ExportSimpleServerEventsTask do
   @moduledoc false
-  alias Teiserver.Telemetry.SimpleClientEvent
-  alias Teiserver.Helper.{DatePresets}
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Helper.DatePresets
   alias Teiserver.Repo
+  alias Teiserver.Telemetry.SimpleClientEvent
   import Ecto.Query, warn: false
   import Teiserver.Helper.QueryHelpers
 
@@ -10,8 +11,8 @@ defmodule Teiserver.Telemetry.ExportSimpleServerEventsTask do
   def perform(%{"event_types" => event_types, "timeframe" => timeframe}) do
     {start_date, end_date} = DatePresets.parse(timeframe, "", "")
 
-    start_date = Timex.to_datetime(start_date)
-    end_date = Timex.to_datetime(end_date)
+    start_date = DateHelper.to_datetime(start_date)
+    end_date = DateHelper.to_datetime(end_date)
 
     query_server(event_types, start_date, end_date)
     |> add_csv_headings()
@@ -19,7 +20,7 @@ defmodule Teiserver.Telemetry.ExportSimpleServerEventsTask do
     |> Enum.to_list()
   end
 
-  def perform(_) do
+  def perform(_args) do
     %{}
   end
 

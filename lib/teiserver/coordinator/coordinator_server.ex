@@ -3,14 +3,29 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
   The coordinator server is the interface point for the Coordinator system. Consuls are invisible (to the players) processes
   performing their actions in the name of the coordinator
   """
-  use GenServer
-  alias Teiserver.Config
-  alias Teiserver.{Account, CacheUser, Clans, Room, Coordinator, Client, Moderation, Telemetry}
-  alias Teiserver.Lobby
-  alias Teiserver.Coordinator.{CoordinatorCommands}
+
   alias Phoenix.PubSub
-  import Teiserver.Helper.TimexHelper, only: [date_to_str: 2]
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.Login
+  alias Teiserver.Account.RecacheUserStatsTask
+  alias Teiserver.Account.User
+  alias Teiserver.Chat
+  alias Teiserver.Client
+  alias Teiserver.Config
+  alias Teiserver.Coordinator
+  alias Teiserver.Coordinator.CoordinatorCommands
+  alias Teiserver.Coordinator.Parser
+  alias Teiserver.Lobby
+  alias Teiserver.Moderation
+  alias Teiserver.Room
+  alias Teiserver.Telemetry
+
+  use GenServer
+
   require Logger
+
+  import Teiserver.Helper.DateHelper, only: [date_to_str: 2]
 
   @dispute_string [
     "If you feel you have been the target of an erroneous or unjust moderation action please use the #open-ticket channel in our discord to appeal/dispute the action.",
@@ -22,12 +37,12 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
     GenServer.start_link(__MODULE__, opts[:data], [])
   end
 
-  @impl true
+  @impl GenServer
   def handle_call(:client_state, _from, state) do
     {:reply, state.client, state}
   end
 
-  @impl true
+  @impl GenServer
   def handle_cast({:update_client, new_client}, state) do
     {:noreply, %{state | client: new_client}}
   end
@@ -36,14 +51,13 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
     {:noreply, %{state | client: Map.merge(state.client, partial_client)}}
   end
 
-  @impl true
+  @impl GenServer
   def handle_info(:begin, _state) do
     Logger.debug("Starting up Coordinator main server")
-    account = get_coordinator_account()
-    Teiserver.cache_put(:application_metadata_cache, "teiserver_coordinator_userid", account.id)
+    account = make_and_cache_coordinator_account()
 
     {user, client} =
-      case CacheUser.internal_client_login(account.id) do
+      case Login.internal_client_login(account.id) do
         {:ok, user, client} -> {user, client}
         :error -> raise "No coordinator user found"
       end
@@ -67,15 +81,6 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
       :ok = PubSub.subscribe(Teiserver.PubSub, "room:#{room_name}")
     end)
 
-    # Now join the clan channels
-    Clans.list_clans()
-    |> Enum.each(fn clan ->
-      room_name = Room.clan_room_name(clan.tag)
-      Room.get_or_make_room(room_name, user.id, clan.id)
-      Room.add_user_to_room(user.id, room_name)
-      :ok = PubSub.subscribe(Teiserver.PubSub, "room:#{room_name}")
-    end)
-
     :ok = PubSub.subscribe(Teiserver.PubSub, "teiserver_server")
     :ok = PubSub.subscribe(Teiserver.PubSub, "client_inout")
     :ok = PubSub.subscribe(Teiserver.PubSub, "legacy_user_updates:#{user.id}")
@@ -90,7 +95,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
   # def handle_info({:new_message, userid, "coordinator", _message}, state) do
   #   # If it's us sending it, don't reply
   #   if userid != state.userid do
-  #     username = CacheUser.get_username(userid)
+  #     username = Account.get_username_by_id(userid)
   #     Room.send_message(state.userid, "coordinator", "I don't currently handle messages, sorry #{username}")
   #   end
   #   {:noreply, state}
@@ -108,7 +113,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
     new_state =
       parts
       |> Enum.reduce(state, fn part, acc_state ->
-        {_, new_state} = handle_info({:direct_message, from_id, part}, acc_state)
+        {_reply, new_state} = handle_info({:direct_message, from_id, part}, acc_state)
         new_state
       end)
 
@@ -116,7 +121,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
   end
 
   def handle_info({:direct_message, sender_id, "$" <> command}, state) do
-    cmd = Coordinator.Parser.parse_command(sender_id, "$#{command}")
+    cmd = Parser.parse_command(sender_id, "$#{command}")
     new_state = CoordinatorCommands.handle_command(cmd, state)
 
     {:noreply, new_state}
@@ -134,7 +139,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
         Coordinator.cast_consul(lobby_id, {:hello_message, userid})
         Coordinator.send_to_user(userid, "Thank you, you've been marked as present.")
 
-      _ ->
+      _other ->
         :ok
     end
 
@@ -154,19 +159,38 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
 
     case converted_message do
       ^warning_response ->
-        Client.clear_awaiting_warn_ack(userid)
-        CacheUser.send_direct_message(state.userid, userid, "Thank you")
+        case Moderation.expire_warning_reminders(userid) do
+          {:ok, _resolved_actions} ->
+            Client.clear_awaiting_warn_ack(userid)
+            Chat.send_direct_message(state.userid, userid, "Thank you")
 
-      _ ->
-        user = CacheUser.get_user_by_id(userid)
-        Logger.info("CoordinatorServer unhandled DM from #{user.name} of: #{message}")
+          {:error, changeset} ->
+            Logger.error(
+              "Failed to resolve warnings on acknowledgement for user #{userid}: #{inspect(changeset.errors)}"
+            )
 
-        if not CacheUser.is_bot?(user) do
-          CacheUser.send_direct_message(
-            state.userid,
-            userid,
-            "I don't currently handle messages, sorry #{user.name}"
-          )
+            Chat.send_direct_message(
+              state.userid,
+              userid,
+              "Something went wrong, please open a bug report."
+            )
+        end
+
+      _other_message ->
+        case Account.get_user_by_id(userid) do
+          nil ->
+            :ok
+
+          user ->
+            Logger.info("CoordinatorServer unhandled DM from #{user.name} of: #{message}")
+
+            if not Auth.is_bot?(user) do
+              Chat.send_direct_message(
+                state.userid,
+                userid,
+                "I don't currently handle messages, sorry #{user.name}"
+              )
+            end
         end
     end
 
@@ -197,7 +221,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
   end
 
   def handle_info(%{channel: "client_inout", event: :disconnect, userid: userid}, state) do
-    Teiserver.Account.RecacheUserStatsTask.disconnected(userid)
+    RecacheUserStatsTask.disconnected(userid)
 
     {:noreply, state}
   end
@@ -205,7 +229,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
   def handle_info(%{channel: "client_inout"}, state), do: {:noreply, state}
 
   def handle_info({:do_client_inout, :login, userid}, state) do
-    user = CacheUser.get_user_by_id(userid)
+    user = Account.get_user_by_id(userid)
 
     if user do
       # Do we have a system welcome message?
@@ -215,10 +239,17 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
         Coordinator.send_to_user(userid, welcome_message)
       end
 
-      if Map.get(user, :lobby_client, nil) == "skylobby" do
+      mfa_warning? =
+        Auth.mfa_required?() and Auth.contains_mfa_role?(user.roles) and
+          not Auth.has_active_mfa?(user.id)
+
+      if mfa_warning? do
+        host = Application.get_env(:teiserver, TeiserverWeb.Endpoint)[:url][:host]
+        url = "https://#{host}/teiserver/account/security/totp"
+
         Coordinator.send_to_user(
           userid,
-          "skylobby is not supported so is not benefiting from new features. Future server improvements are likely to break it; please instead use the official Chobby client available from our website - https://www.beyondallreason.info/download"
+          "You should enable Multi-Factor Authentication.\nYou have some elevated privileges but have not enabled your MFA so they will not work (the normal player stuff will still be fine). To enable your MFA login to the website and navigate to your account security section: #{url}."
         )
       end
 
@@ -241,16 +272,22 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
           |> Enum.filter(fn action ->
             cond do
               Enum.member?(action.restrictions, "Bridging") -> false
+              Enum.member?(action.restrictions, "Warning reminder") -> true
               Enum.member?(action.restrictions, "Note") -> false
               true -> true
             end
           end)
           |> Enum.map(fn action ->
             expires =
-              if action.expires do
-                ", expires #{date_to_str(action.expires, format: :ymd_hms)}"
-              else
-                ""
+              cond do
+                action.restrictions -- ["Note"] == ["Warning reminder"] ->
+                  ""
+
+                action.expires ->
+                  ", expires #{date_to_str(action.expires, format: :ymd_hms)}"
+
+                true ->
+                  ""
               end
 
             " - #{action.reason}#{expires}"
@@ -271,7 +308,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
           # Do we need an acknowledgement? If they are muted then no.
           msg =
             cond do
-              CacheUser.has_mute?(user) ->
+              Account.has_mute?(user) ->
                 msg ++ @dispute_string
 
               has_warning ->
@@ -286,7 +323,7 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
                 acknowledge_prompt =
                   Config.get_site_config_cache("teiserver.Warning acknowledge prompt")
 
-                msg ++ [@dispute_string, acknowledge_prompt]
+                msg ++ @dispute_string ++ [acknowledge_prompt]
 
               true ->
                 msg ++ @dispute_string
@@ -315,49 +352,23 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
     {:noreply, state}
   end
 
-  @spec get_coordinator_account() :: Teiserver.CacheUser.t()
-  def get_coordinator_account() do
-    user =
-      Account.get_user(nil,
-        search: [
-          email: "coordinator@teiserver.local"
-        ]
-      )
-
-    case user do
-      nil ->
-        # Make account
-        {:ok, account} =
-          Account.script_create_user(%{
-            name: "Coordinator",
-            email: "coordinator@teiserver.local",
-            icon: "fa-solid fa-sitemap",
-            colour: "#AA00AA",
-            password: Account.make_bot_password(),
-            roles: ["Bot", "Verified"],
-            data: %{
-              bot: true,
-              moderator: true,
-              lobby_client: "Teiserver Internal Process"
-            }
-          })
-
-        Account.update_user_stat(account.id, %{
-          country_override: Application.get_env(:teiserver, Teiserver)[:server_flag]
-        })
-
-        CacheUser.recache_user(account.id)
-        account
-
-      account ->
-        account
-    end
+  def make_and_cache_coordinator_account do
+    account = get_coordinator_account()
+    Teiserver.cache_put(:application_metadata_cache, "teiserver_coordinator_userid", account.id)
+    account
   end
 
-  @impl true
+  @spec get_coordinator_account() :: User.t() | map()
+  def get_coordinator_account do
+    Account.system_user()
+  end
+
+  @impl GenServer
   @spec init(map()) :: {:ok, map()}
   def init(_opts) do
-    Horde.Registry.register(
+    Process.flag(:trap_exit, true)
+
+    Registry.register(
       Teiserver.ServerRegistry,
       "CoordinatorServer",
       :coordinator
@@ -365,5 +376,11 @@ defmodule Teiserver.Coordinator.CoordinatorServer do
 
     send(self(), :begin)
     {:ok, %{client: %{}}}
+  end
+
+  @impl GenServer
+  def terminate(_reason, state) do
+    Map.get(state, :userid)
+    |> Client.disconnect("coordinator terminate")
   end
 end

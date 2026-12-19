@@ -1,17 +1,24 @@
 defmodule Teiserver.Protocols.Spring.TelemetryIn do
-  alias Teiserver.Telemetry
-  alias Teiserver.Protocols.{Spring, SpringIn}
-  require Logger
+  @moduledoc false
   alias Teiserver.Bridge.DiscordBridgeBot
+  alias Teiserver.Communication
+  alias Teiserver.Protocols.Spring
+  alias Teiserver.Protocols.SpringIn
+  alias Teiserver.Telemetry
+
+  require Logger
+
   import Teiserver.Protocols.SpringOut, only: [reply: 5]
+  import SpringIn, only: [_no_match: 4]
   # import Teiserver.Helper.NumberHelper, only: [int_parse: 1]
 
-  # credo:disable-for-next-line Credo.Check.Design.TagTODO
+  @complex_client_event_max_length 4096
+
   # TODO: Less nested hackyness
   @spec do_handle(String.t(), String.t(), String.t() | nil, map()) :: map()
   def do_handle("upload_infolog", data, msg_id, state) do
     case Regex.run(~r/(\S+) (\S+) (\S+) (\S+)/u, data) do
-      [_, log_type, user_hash, metadata64, contents64] ->
+      [_full_match, log_type, user_hash, metadata64, contents64] ->
         case Spring.decode_value(metadata64) do
           {:ok, metadata} ->
             case Base.url_decode64(contents64) do
@@ -23,7 +30,7 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
                         user_hash: user_hash,
                         user_id: state.userid,
                         log_type: log_type,
-                        timestamp: Timex.now(),
+                        timestamp: DateTime.utc_now(),
                         metadata: metadata,
                         contents: contents,
                         size: String.length(contents)
@@ -31,7 +38,7 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
 
                       case Telemetry.create_infolog(params) do
                         {:ok, infolog} ->
-                          if Teiserver.Communication.use_discord?() do
+                          if Communication.use_discord?() do
                             DiscordBridgeBot.new_infolog(infolog)
                           end
 
@@ -60,11 +67,11 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
                       )
                     end
 
-                  {:error, _} ->
+                  {:error, _reason} ->
                     reply(:spring, :no, "upload_infolog - infolog gzip error", msg_id, state)
                 end
 
-              _ ->
+              _error ->
                 reply(
                   :spring,
                   :no,
@@ -117,13 +124,13 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
   end
 
   def do_handle(cmd, data, msg_id, state) do
-    SpringIn._no_match(state, "c.telemetry." <> cmd, msg_id, data)
+    _no_match(state, "c.telemetry." <> cmd, msg_id, data)
   end
 
   defp do_simple_client_event(data, state) do
     if String.length(data) < 1024 do
       case Regex.run(~r/(\S+) (\S+)/u, data) do
-        [_, event_name, hash] ->
+        [_full_match, event_name, hash] ->
           if state.userid do
             Telemetry.log_simple_client_event(state.userid, event_name)
           else
@@ -136,14 +143,18 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
           "no match"
       end
     else
+      Logger.warning(
+        "simple_client_event exceeds max_length: length=#{String.length(data)} max=1024"
+      )
+
       "exceeds max_length"
     end
   end
 
   defp do_complex_client_event(data, state) do
-    if String.length(data) < 1024 do
+    if String.length(data) < @complex_client_event_max_length do
       case Regex.run(~r/(\S+) (\S+) (\S+)/u, data) do
-        [_, event_name, value64, hash] ->
+        [_full_match, event_name, value64, hash] ->
           case Spring.decode_value(value64) do
             {:ok, value} ->
               if state.userid do
@@ -164,6 +175,10 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
           "no match"
       end
     else
+      Logger.warning(
+        "log_client_event exceeds max_length: length=#{String.length(data)} max=#{@complex_client_event_max_length}"
+      )
+
       "exceeds max_length"
     end
   end
@@ -171,11 +186,10 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
   defp do_live_client_event(data, state) do
     if String.length(data) < 1024 do
       case Regex.run(~r/(\S+) (\S+)/u, data) do
-        [_, _event_name, value64] ->
+        [_full_match, _event_name, value64] ->
           case Spring.decode_value(value64) do
             {:ok, _value} ->
               if state.userid do
-                # credo:disable-for-next-line Credo.Check.Design.TagTODO
                 # TODO: Do stuff with live client events
                 # Telemetry.log_live_client_event(state.userid, event_name, value)
                 # for now, they're prefixed with underscores to silence warnings
@@ -192,6 +206,10 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
           "no match"
       end
     else
+      Logger.warning(
+        "live_client_event exceeds max_length: length=#{String.length(data)} max=1024"
+      )
+
       "exceeds max_length"
     end
   end
@@ -199,7 +217,7 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
   defp client_property(data, state) do
     if String.length(data) < 1024 do
       case Regex.run(~r/(\S+) (\S+) (\S+)/u, data) do
-        [_, event, value64, hash] ->
+        [_full_match, event, value64, hash] ->
           value = Base.url_decode64(value64)
 
           if value != :error do
@@ -236,6 +254,8 @@ defmodule Teiserver.Protocols.Spring.TelemetryIn do
           "no match"
       end
     else
+      Logger.warning("client_property exceeds max_length: length=#{String.length(data)} max=1024")
+
       "exceeds max_length"
     end
   end

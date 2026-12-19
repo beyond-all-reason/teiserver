@@ -3,9 +3,12 @@ defmodule Teiserver.Battle.BalanceLibTest do
   Can run all balance tests via
   mix test --only balance_test
   """
-  use Teiserver.DataCase, async: true
-  @moduletag :balance_test
+
   alias Teiserver.Battle.BalanceLib
+
+  use Teiserver.DataCase, async: true
+
+  @moduletag :balance_test
 
   test "balance algorithms - no players" do
     # We don't care about the result, just that they don't error
@@ -19,8 +22,7 @@ defmodule Teiserver.Battle.BalanceLibTest do
           algorithm: algorithm_name
         )
 
-      assert result != nil
-      refute Map.get(result, :has_parties?, true)
+      assert %{has_parties?: false} = result
     end)
   end
 
@@ -38,8 +40,7 @@ defmodule Teiserver.Battle.BalanceLibTest do
           algorithm: algorithm_name
         )
 
-      assert result != nil
-      refute Map.get(result, :has_parties?, true)
+      assert %{has_parties?: false} = result
     end)
   end
 
@@ -60,8 +61,7 @@ defmodule Teiserver.Battle.BalanceLibTest do
           algorithm: algorithm_name
         )
 
-      assert result != nil
-      refute Map.get(result, :has_parties?, true)
+      assert %{has_parties?: false} = result
     end)
   end
 
@@ -82,8 +82,7 @@ defmodule Teiserver.Battle.BalanceLibTest do
           algorithm: algorithm_name
         )
 
-      assert result != nil
-      refute Map.get(result, :has_parties?, true)
+      assert %{has_parties?: false} = result
     end)
   end
 
@@ -106,8 +105,7 @@ defmodule Teiserver.Battle.BalanceLibTest do
           algorithm: algorithm_name
         )
 
-      assert result != nil
-      refute Map.get(result, :has_parties?, true)
+      assert %{has_parties?: false} = result
     end)
   end
 
@@ -143,10 +141,9 @@ defmodule Teiserver.Battle.BalanceLibTest do
           algorithm: algorithm_name
         )
 
-      assert result != nil
       # has_parties? might be true/false depending on the algorithm.
       # Just check that the key exists
-      assert Map.has_key?(result, :has_parties?)
+      assert %{has_parties?: _parties} = result
     end)
   end
 end

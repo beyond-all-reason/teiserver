@@ -1,8 +1,15 @@
 defmodule Teiserver.Microblog.PostLib do
   @moduledoc false
-  use TeiserverWeb, :library_newform
-  alias Teiserver.Microblog.{Post, PostQueries, UserPreference}
+
+  alias Ecto.Adapters.SQL
   alias Phoenix.PubSub
+  alias Teiserver.Microblog.PollResponseQueries
+  alias Teiserver.Microblog.Post
+  alias Teiserver.Microblog.PostQueries
+  alias Teiserver.Microblog.UserPreference
+  alias Teiserver.PubSub, as: TsPubSub
+
+  use TeiserverWeb, :library_newform
 
   # Functions
   @spec icon :: String.t()
@@ -119,21 +126,15 @@ defmodule Teiserver.Microblog.PostLib do
   end
 
   defp broadcast_create_post({:ok, %Post{} = post}) do
-    spawn(fn ->
-      # We sleep this because sometimes the message is seen fast enough the database doesn't
-      # show as having the new data (row lock maybe?)
-      :timer.sleep(1000)
-
-      PubSub.broadcast(
-        Teiserver.PubSub,
-        "microblog_posts",
-        %{
-          channel: "microblog_posts",
-          event: :post_created,
-          post: post
-        }
-      )
-    end)
+    PubSub.broadcast(
+      TsPubSub,
+      "microblog_posts",
+      %{
+        channel: "microblog_posts",
+        event: :post_created,
+        post: post
+      }
+    )
 
     {:ok, post}
   end
@@ -166,7 +167,7 @@ defmodule Teiserver.Microblog.PostLib do
       :timer.sleep(1000)
 
       PubSub.broadcast(
-        Teiserver.PubSub,
+        TsPubSub,
         "microblog_posts",
         %{
           channel: "microblog_posts",
@@ -180,11 +181,11 @@ defmodule Teiserver.Microblog.PostLib do
     {:ok, post}
   end
 
-  defp broadcast_update_post(value, _), do: value
+  defp broadcast_update_post(value, _event), do: value
 
   def update_post_response_cache(post) do
     counts =
-      Teiserver.Microblog.PollResponseQueries.responses_by_choice(post.id)
+      PollResponseQueries.responses_by_choice(post.id)
       |> Repo.all()
       |> Map.new()
 
@@ -194,7 +195,7 @@ defmodule Teiserver.Microblog.PostLib do
         {c, Map.get(counts, c, 0)}
       end)
 
-    {:ok, _} = update_post(post, %{poll_result_cache: new_response_cache}, :new_response)
+    {:ok, _post} = update_post(post, %{poll_result_cache: new_response_cache}, :new_response)
   end
 
   @doc """
@@ -212,21 +213,21 @@ defmodule Teiserver.Microblog.PostLib do
   def delete_post(%Post{} = post) do
     Repo.transaction(fn ->
       query = "DELETE FROM microblog_post_tags WHERE post_id = $1;"
-      {:ok, _} = Ecto.Adapters.SQL.query(Repo, query, [post.id])
+      {:ok, _result} = SQL.query(Repo, query, [post.id])
 
       query = "DELETE FROM microblog_poll_responses WHERE post_id = $1;"
-      {:ok, _} = Ecto.Adapters.SQL.query(Repo, query, [post.id])
+      {:ok, _result} = SQL.query(Repo, query, [post.id])
 
       Repo.delete(post)
       |> broadcast_delete_post()
     end)
-    # This returns {x, {y, z}}, we want to strip out teh x (which is hopefully an :ok)
+    # This returns {x, {y, z}}, we want to strip out the x (which is hopefully an :ok)
     |> elem(1)
   end
 
   defp broadcast_delete_post({:ok, %Post{} = post}) do
     PubSub.broadcast(
-      Teiserver.PubSub,
+      TsPubSub,
       "microblog_posts",
       %{
         channel: "microblog_posts",
@@ -257,6 +258,6 @@ defmodule Teiserver.Microblog.PostLib do
           {:ok, %{:num_rows => non_neg_integer(), optional(any) => any}}
   def increment_post_view_count(post_id) when is_integer(post_id) do
     query = "UPDATE microblog_posts SET view_count = view_count + 1 WHERE id = $1;"
-    {:ok, _} = Ecto.Adapters.SQL.query(Repo, query, [post_id])
+    {:ok, _result} = SQL.query(Repo, query, [post_id])
   end
 end

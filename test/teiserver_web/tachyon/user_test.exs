@@ -1,15 +1,117 @@
 defmodule TeiserverWeb.Tachyon.UserTest do
-  use TeiserverWeb.ConnCase, async: false
+  alias Teiserver.Account
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.Moderation
+  alias Teiserver.Player
   alias Teiserver.Support.Tachyon
+  use TeiserverWeb.ConnCase, async: false
 
   setup [{Tachyon, :setup_client}]
 
+  describe "report" do
+    test "one report per target", %{user: user, client: client} do
+      {:ok, ctx2} = Tachyon.setup_client()
+      {:ok, ctx3} = Tachyon.setup_client()
+
+      assert %{"status" => "success"} =
+               Tachyon.report_user!(client, [ctx2[:user].id, ctx3[:user].id], "chat",
+                 message: "spamming the lobby"
+               )
+
+      reports = Moderation.list_reports(search: [reporter_id: user.id])
+
+      assert MapSet.new(reports, & &1.target_id) ==
+               MapSet.new([ctx2[:user].id, ctx3[:user].id])
+
+      assert Enum.all?(reports, &(&1.type == "chat"))
+      assert Enum.all?(reports, &(&1.sub_type == "other"))
+      assert Enum.all?(reports, &(&1.extra_text == "spamming the lobby"))
+    end
+
+    test "message is optional", %{user: user, client: client} do
+      {:ok, ctx2} = Tachyon.setup_client()
+
+      assert %{"status" => "success"} =
+               Tachyon.report_user!(client, [ctx2[:user].id], "actions")
+
+      assert [%{extra_text: nil, type: "actions"}] =
+               Moderation.list_reports(search: [reporter_id: user.id])
+    end
+
+    test "repeated targets only get one report", %{user: user, client: client} do
+      {:ok, ctx2} = Tachyon.setup_client()
+      target_id = ctx2[:user].id
+
+      assert %{"status" => "success"} =
+               Tachyon.report_user!(client, [target_id, target_id], "chat")
+
+      assert [_only_one] = Moderation.list_reports(search: [reporter_id: user.id])
+    end
+
+    test "an over long message is truncated", %{user: user, client: client} do
+      {:ok, ctx2} = Tachyon.setup_client()
+
+      assert %{"status" => "success"} =
+               Tachyon.report_user!(client, [ctx2[:user].id], "chat",
+                 message: String.duplicate("a", 300)
+               )
+
+      assert [%{extra_text: extra_text}] =
+               Moderation.list_reports(search: [reporter_id: user.id])
+
+      assert extra_text == String.duplicate("a", 255)
+    end
+
+    test "one unknown target rejects the whole report", %{user: user, client: client} do
+      {:ok, ctx2} = Tachyon.setup_client()
+
+      assert %{"status" => "failed", "reason" => "unknown_user"} =
+               Tachyon.report_user!(client, [ctx2[:user].id, 999_999_999], "chat")
+
+      assert [] = Moderation.list_reports(search: [reporter_id: user.id])
+    end
+
+    test "target id that isn't a number", %{client: client} do
+      assert %{"status" => "failed", "reason" => "unknown_user"} =
+               Tachyon.report_user!(client, ["not-an-id"], "chat")
+    end
+
+    test "no targets", %{client: client} do
+      assert %{"status" => "failed", "reason" => "invalid_request"} =
+               Tachyon.report_user!(client, [], "chat")
+    end
+
+    test "cannot report yourself", %{user: user, client: client} do
+      assert %{"status" => "failed", "reason" => "invalid_request"} =
+               Tachyon.report_user!(client, [user.id], "chat")
+    end
+
+    test "unknown reason type", %{user: user, client: client} do
+      {:ok, ctx2} = Tachyon.setup_client()
+
+      assert %{"status" => "failed", "reason" => "invalid_request"} =
+               Tachyon.report_user!(client, [ctx2[:user].id], "vibes")
+
+      assert [] = Moderation.list_reports(search: [reporter_id: user.id])
+    end
+
+    test "restricted from reporting", %{user: user, client: client} do
+      {:ok, ctx2} = Tachyon.setup_client()
+
+      {:ok, _updated} =
+        Account.get_user(user.id) |> Account.script_update_user(%{restrictions: ["Reporting"]})
+
+      assert %{"status" => "failed", "reason" => "unauthorized"} =
+               Tachyon.report_user!(client, [ctx2[:user].id], "chat")
+
+      assert [] = Moderation.list_reports(search: [reporter_id: user.id])
+    end
+  end
+
   describe "info" do
     test "works", %{user: user, client: client} do
-      %{id: user_id, name: name, clan_id: clan_id} = user
-      %{country: country} = Teiserver.Account.get_user_by_id(user_id)
-      user_id = to_string(user_id)
-
+      %{id: user_id, name: name} = user
+      %{country: country} = Account.get_user_by_id(user_id)
       user_id = to_string(user_id)
 
       assert %{
@@ -17,7 +119,6 @@ defmodule TeiserverWeb.Tachyon.UserTest do
                  "userId" => ^user_id,
                  "username" => ^name,
                  "displayName" => ^name,
-                 "clanId" => ^clan_id,
                  "countryCode" => ^country
                }
              } = Tachyon.user_info!(client, user_id)
@@ -30,8 +131,8 @@ defmodule TeiserverWeb.Tachyon.UserTest do
 
     test "returns translated roles" do
       user =
-        Central.Helpers.GeneralTestLib.make_user(%{
-          "data" => %{"roles" => ["Verified", "Admin", "Contributor"]}
+        GeneralTestLib.make_user(%{
+          "roles" => ["Verified", "Admin", "Contributor"]
         })
 
       %{client: client} = Tachyon.connect(user)
@@ -43,7 +144,7 @@ defmodule TeiserverWeb.Tachyon.UserTest do
 
   describe "self event" do
     test "sent after login" do
-      user = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
+      user = GeneralTestLib.make_user(%{"roles" => ["Verified"]})
       %{client: client} = Tachyon.connect(user, swallow_first_event: false)
 
       {:ok,
@@ -54,14 +155,25 @@ defmodule TeiserverWeb.Tachyon.UserTest do
 
       assert userdata["userId"] == to_string(user.id)
       assert userdata["username"] == user.name
-      assert userdata["clanId"] == user.clan_id
+      assert userdata["displayName"] == user.name
       assert userdata["status"] == "menu"
+      assert userdata["matchmaking"] == %{"state" => "no_matchmaking"}
+    end
+
+    test "sent when roles are updated", %{user: user, client: client} do
+      :ok = Player.update_user_roles(user.id, ["Contributor"])
+
+      assert %{"commandId" => "user/self", "data" => %{"user" => userdata}} =
+               Tachyon.recv_message!(client)
+
+      assert userdata["roles"] == ["contributor"]
+      assert userdata["matchmaking"] == %{"state" => "no_matchmaking"}
     end
 
     test "filters out unmappable roles in tachyon messages" do
       user =
-        Central.Helpers.GeneralTestLib.make_user(%{
-          "data" => %{"roles" => ["Verified", "Contributor"]}
+        GeneralTestLib.make_user(%{
+          "roles" => ["Verified", "Contributor"]
         })
 
       %{client: client} = Tachyon.connect(user, swallow_first_event: false)
@@ -89,7 +201,7 @@ defmodule TeiserverWeb.Tachyon.UserTest do
 
     test "for offline user", %{client: client} do
       other_user =
-        Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
+        GeneralTestLib.make_user(%{"roles" => ["Verified"]})
 
       assert %{"status" => "success"} =
                Tachyon.subscribe_updates!(client, [to_string(other_user.id)])
@@ -104,7 +216,7 @@ defmodule TeiserverWeb.Tachyon.UserTest do
 
       assert user_data["userId"] == to_string(other_user.id)
       assert user_data["username"] == other_user.name
-      assert user_data["clanId"] == other_user.clan_id
+      assert user_data["displayName"] == other_user.name
       assert user_data["status"] == "offline"
     end
 
@@ -125,13 +237,12 @@ defmodule TeiserverWeb.Tachyon.UserTest do
 
       assert user_data["userId"] == to_string(other_user.id)
       assert user_data["username"] == other_user.name
-      assert user_data["clanId"] == other_user.clan_id
       assert user_data["status"] == "menu"
     end
 
     test "when target connects", %{client: client} do
       other_user =
-        Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
+        GeneralTestLib.make_user(%{"roles" => ["Verified"]})
 
       assert %{"status" => "success"} =
                Tachyon.subscribe_updates!(client, [to_string(other_user.id)])
@@ -228,8 +339,8 @@ defmodule TeiserverWeb.Tachyon.UserTest do
 
     test "broadcasts translated roles" do
       user =
-        Central.Helpers.GeneralTestLib.make_user(%{
-          "data" => %{"roles" => ["Verified", "Moderator"]}
+        GeneralTestLib.make_user(%{
+          "roles" => ["Verified", "Moderator"]
         })
 
       %{client: client} = Tachyon.connect(user)

@@ -1,6 +1,32 @@
 defmodule Teiserver.OAuthFixtures do
-  alias Teiserver.OAuth.{Application, Code, Token, Credential, TokenHash}
+  @moduledoc false
+  alias Teiserver.Account
+  alias Teiserver.AccountFixtures
+  alias Teiserver.Helper.StringHelper
+  alias Teiserver.OAuth
+  alias Teiserver.OAuth.Application
+  alias Teiserver.OAuth.Code
+  alias Teiserver.OAuth.Credential
+  alias Teiserver.OAuth.Token
   alias Teiserver.Repo
+
+  def app_fixture(attrs \\ %{}) do
+    uid = StringHelper.random_name(15)
+
+    {:ok, application} =
+      attrs
+      |> Enum.into(%{
+        name: "fixture app",
+        uid: uid,
+        owner_id: AccountFixtures.user_fixture().id,
+        scopes: ["tachyon.lobby"],
+        redirect_uris: ["http://localhost/foo"],
+        description: "app created as part of a test"
+      })
+      |> OAuth.create_application()
+
+    application
+  end
 
   def app_attrs(owner_id) do
     %{
@@ -14,58 +40,73 @@ defmodule Teiserver.OAuthFixtures do
   end
 
   def create_app(attrs) do
-    %Application{} |> Application.changeset(attrs) |> Repo.insert!()
+    %Application{}
+    |> Application.changeset(attrs)
+    |> Repo.insert!()
+    |> Repo.preload([:owner])
   end
 
   def update_app(app, changes) do
     app |> Application.changeset(changes) |> Repo.update!()
   end
 
-  def code_attrs(user_id, app) do
+  def code_attrs(%Account.User{} = user, app) do
     now = DateTime.utc_now()
     {verifier, challenge, method} = generate_challenge()
-    {selector, hashed_verifier, full_code} = TokenHash.generate_token()
 
     %{
-      selector: selector,
-      hashed_verifier: hashed_verifier,
-      owner_id: user_id,
-      application_id: app.id,
+      value: OAuth.generate_token_value(),
+      owner: user,
+      owner_id: user.id,
+      application: app,
       scopes: app.scopes,
-      expires_at: Timex.add(now, Timex.Duration.from_minutes(5)),
+      expires_at: DateTime.shift(now, minute: 5),
       redirect_uri: List.first(app.redirect_uris),
       challenge: challenge,
       challenge_method: method,
-      verifier: verifier,
-      full_code: full_code
+      _verifier: verifier
     }
   end
 
   def create_code(attrs) do
-    code = %Code{} |> Code.changeset(attrs) |> Repo.insert!()
-    %{code | value: attrs[:full_code]}
+    %Code{}
+    |> Code.changeset(attrs)
+    |> Repo.insert!()
+    |> Repo.preload([:owner, :application])
   end
 
-  def token_attrs(user_id, application) do
+  def token_attrs(%Account.User{} = user, application) do
     now = DateTime.utc_now()
-    {selector, hashed_verifier, full_token} = TokenHash.generate_token()
 
     %{
-      selector: selector,
-      hashed_verifier: hashed_verifier,
-      owner_id: user_id,
+      value: OAuth.generate_token_value(),
+      owner: user,
+      owner_id: user.id,
       application_id: application.id,
       scopes: application.scopes,
-      expires_at: Timex.add(now, Timex.Duration.from_days(60)),
+      expires_at: DateTime.shift(now, day: 60),
       type: :access,
-      refresh_token: nil,
-      full_token: full_token
+      refresh_token: nil
+    }
+  end
+
+  def token_attrs(%Teiserver.Bot.Bot{} = bot, application) do
+    now = DateTime.utc_now()
+
+    %{
+      value: OAuth.generate_token_value(),
+      bot: bot,
+      bot_id: bot.id,
+      application_id: application.id,
+      scopes: application.scopes,
+      expires_at: DateTime.shift(now, day: 60),
+      type: :access,
+      refresh_token: nil
     }
   end
 
   def create_token(attrs) do
-    token = %Token{} |> Token.changeset(attrs) |> Repo.insert!()
-    %{token | value: attrs[:full_token]}
+    %Token{} |> Token.changeset(attrs) |> Repo.insert!()
   end
 
   def credential_attrs(bot, app_id) do
@@ -82,27 +123,23 @@ defmodule Teiserver.OAuthFixtures do
   end
 
   @doc """
-  given a user id, will create a OAuth application and a valid token for that
+  given a user, will create a OAuth application and a valid token for that
   user, returning both
   """
-  def setup_token(user_or_id, opts \\ [])
-  def setup_token(%{user: user}, opts), do: setup_token(user.id, opts)
-  def setup_token(%{id: id}, opts), do: setup_token(id, opts)
-
-  def setup_token(user_id, opts) do
-    uid = for _ <- 1..10, into: "", do: <<Enum.random(~c"abcdefghijklmnopqrstuvwxyz")>>
+  def setup_token(%Account.User{} = user, opts \\ []) do
+    uid = for _i <- 1..10, into: "", do: <<Enum.random(~c"abcdefghijklmnopqrstuvwxyz")>>
 
     app =
-      app_attrs(user_id)
+      app_attrs(user.id)
       |> Map.put(:uid, uid)
       |> Map.update!(:scopes, fn s -> Keyword.get(opts, :scopes, s) end)
       |> create_app()
 
-    token = token_attrs(user_id, app) |> create_token()
+    token = token_attrs(user, app) |> create_token()
     %{app: app, token: token}
   end
 
-  defp generate_challenge() do
+  defp generate_challenge do
     # A-Z,a-z,0-9 and -._~ are authorized, but can't be bothered to cover all
     # of that. hex encoding will fit
     # hardcoded random bytes generated with :crypto.strong_rand_bytes(32)
@@ -117,5 +154,5 @@ defmodule Teiserver.OAuthFixtures do
   end
 
   def hash_verifier(verifier),
-    do: Base.url_encode64(:crypto.hash(:sha256, verifier), padding: false)
+    do: verifier |> then(&:crypto.hash(:sha256, &1)) |> Base.url_encode64(padding: false)
 end

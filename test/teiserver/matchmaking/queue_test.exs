@@ -1,54 +1,44 @@
 defmodule Teiserver.Matchmaking.QueueTest do
-  use Teiserver.DataCase
-  alias Teiserver.Matchmaking
-  alias Teiserver.Matchmaking.QueueServer
+  alias Teiserver.Asset
   alias Teiserver.AssetFixtures
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.Matchmaking
+  alias Teiserver.Matchmaking.PairingRoom
+  alias Teiserver.Matchmaking.QueueServer
+  alias Teiserver.Player.SessionRegistry
   alias Teiserver.Support.Polling
+  alias Teiserver.Support.Tachyon.Matchmaking, as: SupportMM
+  use Teiserver.DataCase
 
   @moduletag :tachyon
 
-  defp stg_attr(id),
-    do: %{
-      spring_name: "Supreme that glitters",
-      display_name: "Supreme That Glitters",
-      thumbnail_url: "https://www.beyondallreason.info/map/?!",
-      matchmaking_queues: [id]
-    }
-
   setup _context do
-    user = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
-    id = UUID.uuid4()
+    user = mk_user()
+    %{id: id, pid: pid, version: version} = SupportMM.start_queue()
+    %Asset.Map{} = map = Asset.get_maps_for_queue(id) |> List.first()
 
-    map = AssetFixtures.create_map(stg_attr(id))
-
-    initial_state =
-      QueueServer.init_state(%{
-        id: id,
-        name: id,
-        team_size: 1,
-        team_count: 2,
-        engines: ["spring", "recoil"],
-        games: ["BAR test version", "BAR release version"],
-        maps: [map]
-      })
-
-    {:ok, pid} = QueueServer.start_link(initial_state)
-
-    {:ok,
-     user: user, queue_id: id, queue_pid: pid, version: initial_state.queue.version, map: map}
+    {:ok, user: user, queue_id: id, queue_pid: pid, version: version, map: map}
   end
 
   describe "listing" do
     test "has correct data", %{queue_id: queue_id, map: map} do
-      queues =
-        Polling.poll_until(
-          fn -> Matchmaking.list_queues() |> Enum.into(%{}) end,
-          fn queues ->
-            is_map_key(queues, queue_id) && queues[queue_id].maps != []
-          end
-        )
-
+      queues = Matchmaking.list_queues() |> Enum.into(%{})
+      assert is_map_key(queues, queue_id)
       assert queues[queue_id].maps == [map]
+    end
+
+    test "no race with invalid queue data" do
+      # make sure there is at least one queue, otherwise this test dosn't do anything
+      [_q | _rest] = Matchmaking.list_queues()
+
+      {:ok, %Asset.Engine{} = engine} = Asset.create_engine(%{name: "new engine"})
+      {:ok, _engine} = Asset.set_engine_matchmaking(engine.id)
+
+      queues = Matchmaking.list_queues()
+
+      Enum.each(queues, fn {qid, data} ->
+        assert is_map(data) && data.engines == [%{version: engine.name}], "#{qid} has valid data"
+      end)
     end
   end
 
@@ -73,11 +63,73 @@ defmodule Teiserver.Matchmaking.QueueTest do
       queue_pid: queue_pid,
       version: version
     } do
-      user2 = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
+      user2 = mk_user()
       assert {:ok, ^queue_pid} = Matchmaking.join_queue(queue_id, version, user.id)
       assert {:ok, ^queue_pid} = Matchmaking.join_queue(queue_id, version, user2.id)
-      send(queue_pid, :tick)
+      QueueServer.match_players(queue_pid)
       assert {:error, :already_queued} == Matchmaking.join_queue(queue_id, version, user.id)
+    end
+  end
+
+  describe "pairing" do
+    test "get event when paired", %{user: user, queue_id: queue_id, version: version} do
+      user2 = mk_user()
+      assert {:ok, queue_pid} = Matchmaking.join_queue(queue_id, version, user.id)
+      assert {:ok, _data} = Matchmaking.join_queue(queue_id, version, user2.id)
+      QueueServer.match_players(queue_pid)
+
+      assert_receive {:"$gen_cast",
+                      {:matchmaking, {:notify_found, ^queue_id, _room_pid, _timeout}}}
+
+      assert_receive {:"$gen_cast",
+                      {:matchmaking, {:notify_found, ^queue_id, _room_pid, _timeout}}}
+    end
+
+    test "get `lost` event when peer decline", %{user: user, queue_id: queue_id, version: version} do
+      user2 = mk_user(register?: false)
+      assert {:ok, queue_pid} = Matchmaking.join_queue(queue_id, version, user.id)
+      assert {:ok, _data} = Matchmaking.join_queue(queue_id, version, user2.id)
+      QueueServer.match_players(queue_pid)
+
+      assert_receive {:"$gen_cast",
+                      {:matchmaking, {:notify_found, ^queue_id, room_pid, _timeout}}}
+
+      Matchmaking.cancel(room_pid, user2.id)
+      assert_receive {:"$gen_cast", {:matchmaking, {:lost, :cancel}}}
+    end
+
+    test "get `lost` event when peer decline after ready", %{
+      user: user,
+      queue_id: queue_id,
+      version: version
+    } do
+      user2 = mk_user()
+      assert {:ok, queue_pid} = Matchmaking.join_queue(queue_id, version, user.id)
+      assert {:ok, _data} = Matchmaking.join_queue(queue_id, version, user2.id)
+      QueueServer.match_players(queue_pid)
+
+      assert_receive {:"$gen_cast",
+                      {:matchmaking, {:notify_found, ^queue_id, room_pid, _timeout}}}
+
+      Matchmaking.ready(room_pid, %{user_id: user.id, name: user.name, password: "foo123"})
+      assert_receive {:"$gen_cast", {:matchmaking, {:found_update, 1, _room_pid}}}
+      Matchmaking.cancel(room_pid, user2.id)
+      assert_receive {:"$gen_cast", {:matchmaking, {:lost, :cancel}}}
+    end
+
+    test "both player get lost when timeout", %{user: user, queue_id: queue_id, version: version} do
+      user2 = mk_user()
+      assert {:ok, queue_pid} = Matchmaking.join_queue(queue_id, version, user.id)
+      assert {:ok, _data} = Matchmaking.join_queue(queue_id, version, user2.id)
+      QueueServer.match_players(queue_pid)
+
+      assert_receive {:"$gen_cast",
+                      {:matchmaking, {:notify_found, ^queue_id, room_pid, _timeout}}}
+
+      Matchmaking.ready(room_pid, %{user_id: user.id, name: user.name, password: "foo123"})
+      PairingRoom.timeout(room_pid)
+      assert_receive {:"$gen_cast", {:matchmaking, {:lost, :timeout}}}
+      assert_receive {:"$gen_cast", {:matchmaking, {:lost, :timeout}}}
     end
   end
 
@@ -90,6 +142,29 @@ defmodule Teiserver.Matchmaking.QueueTest do
 
       {:ok, _pid} = Matchmaking.join_queue(queue_id, version, user.id)
       assert :ok = Matchmaking.leave_queue(queue_id, user.id)
+    end
+  end
+
+  describe "assets" do
+    test "no-op when no asset has changed", ctx do
+      ref = Process.monitor(ctx.queue_pid)
+      :ok = Matchmaking.refresh_assets(ctx.queue_id)
+      refute_receive {:DOWN, ^ref, :process, _pid, _reason}
+    end
+
+    test "queue restarts when map changes", ctx do
+      ref = Process.monitor(ctx.queue_pid)
+
+      AssetFixtures.create_map(%{
+        spring_name: "new map",
+        display_name: "new map",
+        thumbnail_url: "https://www.beyondallreason.info/map/?!",
+        matchmaking_queues: [ctx.queue_id]
+      })
+
+      :ok = Matchmaking.refresh_assets(ctx.queue_id)
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}
+      Polling.poll_until_some(fn -> Matchmaking.lookup_queue(ctx.queue_id) end)
     end
   end
 
@@ -145,7 +220,7 @@ defmodule Teiserver.Matchmaking.QueueTest do
     end
 
     test "tracks party joins", %{queue_id: queue_id, version: version} do
-      user1 = Central.Helpers.GeneralTestLib.make_user()
+      user1 = mk_user()
       party_id = UUID.uuid4()
 
       # Create a party with 1 player (valid for team_size: 1 queue)
@@ -173,9 +248,13 @@ defmodule Teiserver.Matchmaking.QueueTest do
              }
     end
 
-    test "tracks wait time when matches are created", %{queue_id: queue_id, version: version} do
-      user1 = Central.Helpers.GeneralTestLib.make_user()
-      user2 = Central.Helpers.GeneralTestLib.make_user()
+    test "tracks wait time when matches are created", %{
+      queue_id: queue_id,
+      queue_pid: queue_pid,
+      version: version
+    } do
+      user1 = mk_user()
+      user2 = mk_user()
 
       # Join first user
       {:ok, _pid} = Matchmaking.join_queue(queue_id, version, user1.id)
@@ -192,10 +271,7 @@ defmodule Teiserver.Matchmaking.QueueTest do
       # Join second user (this should trigger a match)
       {:ok, _pid} = Matchmaking.join_queue(queue_id, version, user2.id)
 
-      # Trigger the tick with a specific time for testing
-      now = DateTime.utc_now()
-      queue_pid = Matchmaking.QueueRegistry.lookup(queue_id)
-      send(queue_pid, {:tick, now})
+      QueueServer.match_players(queue_pid)
 
       # Check that wait time was recorded
       {:ok, stats} = Matchmaking.get_stats(queue_id)
@@ -204,5 +280,11 @@ defmodule Teiserver.Matchmaking.QueueTest do
       # Wait time should be calculated based on the time we passed
       assert stats.total_wait_time_s >= 0
     end
+  end
+
+  defp mk_user(opts \\ []) do
+    user = GeneralTestLib.make_user()
+    if Keyword.get(opts, :register?, true), do: SessionRegistry.register(user.id, nil)
+    user
   end
 end

@@ -16,37 +16,36 @@
   "hw1" => "danger",
   "hw2" => "danger",
   "hw3" => "danger",
+  "hw4" => "danger",
   "client_app_hash" => "warning",
   "wb1" => "success",
   "chobby_hash" => "info",
   "chobby_sysinfo_hash" => "info",
-  "chobby_mac_hash" => "info"
+  "chobby_mac_hash" => "info",
+  "ip" => "info"
 }
 
 type_icons = %{
   "hw1" => "fa-computer",
   "hw2" => "fa-computer",
   "hw3" => "fa-computer",
+  "hw4" => "fa-computer",
   "client_app_hash" => "fa-code",
   "wb1" => "fa-globe",
   "chobby_hash" => "fa-computer",
   "chobby_sysinfo_hash" => "fa-laptop-code",
-  "chobby_mac_hash" => "fa-laptop-file"
+  "chobby_mac_hash" => "fa-laptop-file",
+  "ip" => "fa-network-wired"
 } %>
 
 <div class="row mt-4">
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(
-          TeiserverWeb.Moderation.BanView,
-          "section_menu.html",
-          Map.merge(assigns, %{
-            basic_search: "",
-            show_search: false,
-            active: "new"
-          })
-        )}
+        <TeiserverWeb.ModerationLive.BanComponents.section_menu
+          active="new"
+          colour={bsname}
+        />
 
         <hr />
         <div class="float-end">
@@ -58,6 +57,8 @@ type_icons = %{
         <div class="alert alert-danger">
           Warning, if you use this tool incorrectly you might end up banning innocent users. If you are not sure how to use it then do not use it.
         </div>
+
+        <TeiserverWeb.Moderation.ModerationComponents.action_warning user={@user} />
 
         <h3>Adding ban based on {@user.name}</h3>
 
@@ -79,7 +80,7 @@ type_icons = %{
                 </div>
             <% end %>
 
-            <%= form_for @changeset, Routes.moderation_ban_path(@conn, :create), fn f -> %>
+            <%= form_for @changeset, ~p"/moderation/ban", fn f -> %>
               <%= if @changeset.action do %>
                 <div class="alert alert-danger">
                   <p>Oops, something went wrong! Please check the errors below.</p>
@@ -136,13 +137,14 @@ type_icons = %{
                             </label>
                           </td>
                           <td>
-                            {central_component("checkbox",
-                              name: "ban[key_values][]",
-                              id: "ban_type_#{key.value}",
-                              value: key.value,
-                              label: "",
-                              checked: false
-                            )}
+                            <.input
+                              type="checkbox"
+                              id={"ban_type_#{key.value}"}
+                              name="ban[key_values][]"
+                              checked={false}
+                              label=""
+                              value={key.value}
+                            />
                           </td>
                         </tr>
                       <% end %>

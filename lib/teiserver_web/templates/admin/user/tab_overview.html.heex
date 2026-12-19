@@ -1,38 +1,47 @@
 <style type="text/css">
   .role-badge {
-    width: 150px;
-    display: inline-block;
-    text-align: center;
-    font-size: 1.5em;
+    width=150px;
+    display=inline-block;
+    text-align=center;
+    font-size=1.5em;
   }
 </style>
 
 <div class="row">
   <div class="col-md-12 col-lg-4">
     <h4>Status</h4>
-    <%= for role <- @user.roles do %>
-      <% data = @role_data[role] %>
-      <%= if data != nil and Map.get(data, :badge) != false do %>
-        <div class="role-badge">
-          <i class={"fa-fw fa-2x #{data.icon}"} style={"color: #{data.colour}"} title={role}></i>
-          <br />
-          {role}
-        </div>
+    <ul>
+      <%= for role <- @user.roles do %>
+        <% data = @role_data[role] %>
+        <%= if data != nil and Map.get(data, :badge) != false do %>
+          <li>
+            <i class={"fa-fw #{data.icon}"} style={"color=#{data.colour}"} title={role}></i>
+            {role}
+          </li>
+        <% end %>
       <% end %>
-    <% end %>
+
+      <li :if={@has_active_mfa?}>
+        <i class="fa-fw fa-lock" style="color=#00AA00" title="MFA enabled"></i> Active MFA
+      </li>
+
+      <li :if={not @has_active_mfa?}>
+        <i class="fa-fw fa-lock-open" style="color=#AA0000" title="MFA enabled"></i> No MFA
+      </li>
+    </ul>
   </div>
 
   <div class="col-md-12 col-lg-4">
     <h4>Restrictions</h4>
     <div class="row">
-      <%= if Enum.empty?(@user.data["restrictions"] || []) && !@user.smurf_of_id do %>
+      <%= if Enum.empty?(@user.restrictions || []) && !@user.smurf_of_id do %>
         No restrictions
       <% else %>
         <div class="col">
           <%= if @user.smurf_of_id do %>
             Smurf Link<br />
           <% end %>
-          <%= for r <- @user.data["restrictions"] do %>
+          <%= for r <- @user.restrictions do %>
             {r}<br />
           <% end %>
         </div>
@@ -46,79 +55,79 @@
     <h4>Profile/history</h4>
   </div>
 
-  {central_component("menu_card",
-    icon: Teiserver.Chat.LobbyMessageLib.icon(),
-    name: "chat",
-    text: "Chat",
-    icon_class: "fa-solid",
-    link: ~p"/admin/chat?userid=#{@user.id}"
-  )}
+  <.menu_card
+    icon={Teiserver.Chat.SpringLobbyMessageLib.icon()}
+    name="chat"
+    icon_class="fa-solid"
+    url={~p"/admin/chat?userid=#{@user.id}"}
+  >
+    Chat
+  </.menu_card>
 
-  {central_component("menu_card",
-    icon: Teiserver.Account.RatingLib.icon(),
-    name: "ratings",
-    text: "Ratings",
-    icon_class: "fa-solid",
-    link: Routes.ts_admin_user_path(@conn, :ratings, @user)
-  )}
+  <.menu_card
+    icon={Teiserver.Account.RatingLib.icon()}
+    name="ratings"
+    icon_class="fa-solid"
+    url={~p"/teiserver/admin/users/ratings/#{@user.id}"}
+  >
+    Ratings
+  </.menu_card>
 
-  {central_component("menu_card",
-    icon: Teiserver.icon(:relationship),
-    name: "relationships",
-    text: "Relationships",
-    icon_class: "fa-solid",
-    link: Routes.ts_admin_user_path(@conn, :relationships, @user)
-  )}
+  <.menu_card
+    icon={Teiserver.icon(:relationship)}
+    name="relationships"
+    icon_class="fa-solid"
+    url={~p"/moderation/users/#{@user.id}/relationships"}
+  >
+    Relationships
+  </.menu_card>
 
-  {central_component("menu_card",
-    icon: Teiserver.Battle.MatchLib.icon(),
-    name: "matches",
-    text: "Matches",
-    icon_class: "fa-solid",
-    link: Routes.ts_admin_match_path(@conn, :user_show, @user.id)
-  )}
+  <.menu_card
+    icon={Teiserver.Battle.MatchLib.icon()}
+    name="matches"
+    icon_class="fa-solid"
+    url={~p"/teiserver/admin/matches/user/#{@user.id}"}
+  >
+    Matches
+  </.menu_card>
 
-  {central_component("menu_card",
-    icon: Teiserver.Account.AccoladeLib.icon(),
-    name: "accolades",
-    text: "Accolades",
-    icon_class: "fa-solid",
-    link: Routes.ts_admin_accolade_path(@conn, :user_show, @user.id)
-  )}
+  <.menu_card
+    icon={Teiserver.Account.AccoladeLib.icon()}
+    name="accolades"
+    icon_class="fa-solid"
+    url={~p"/teiserver/admin/accolades/user/#{@user.id}"}
+  >
+    Accolades
+  </.menu_card>
 
-  {central_component("menu_card",
-    icon: "fa-solid fa-user-circle",
-    name: "profile",
-    text: "Profile",
-    icon_class: "fa-solid",
-    link: ~p"/profile/#{@user.id}"
-  )}
+  <.menu_card
+    icon="fa-solid fa-user-circle"
+    name="profile"
+    icon_class="fa-solid"
+    url={~p"/profile/#{@user.id}"}
+  >
+    Profile
+  </.menu_card>
 
   <div class="col-md-12">
     <h4>Moderation</h4>
   </div>
 
-  {central_component("menu_card",
-    icon: "fa-solid #{Teiserver.Moderation.ReportLib.icon()}",
-    name: "moderation",
-    text: "Reports",
-    icon_class: "fa-solid",
-    link: ~p"/moderation/report/user/#{@user}"
-  )}
+  <.menu_card
+    icon={"fa-solid #{Teiserver.Moderation.ReportLib.icon()}"}
+    name="moderation"
+    icon_class="fa-solid"
+    url={~p"/moderation/report/user/#{@user}"}
+  >
+    Reports
+  </.menu_card>
 
-  {central_component("menu_card",
-    icon: "fa-solid fa-eye",
-    name: "overwatch",
-    text: "Overwatch",
-    icon_class: "fa-solid",
-    link: ~p"/moderation/overwatch/target/#{@user.id}"
-  )}
-
-  {central_component("menu_card",
-    icon: "fa-solid fa-face-angry",
-    name: "smurf",
-    text: "Smurf search",
-    icon_class: "fa-solid",
-    link: Routes.ts_admin_user_path(@conn, :smurf_search, @user.id)
-  )}
+  <.menu_card
+    icon="fa-solid fa-face-angry"
+    name="smurf"
+    icon_class="fa-solid"
+    url={~p"/moderation/users/#{@user.id}/smurf_search"}
+  >
+    Smurf search
+  </.menu_card>
 </div>

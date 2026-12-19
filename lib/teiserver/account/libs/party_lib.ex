@@ -1,4 +1,5 @@
 defmodule Teiserver.Account.Party do
+  @moduledoc false
   @enforce_keys [:id, :leader, :members, :pending_invites]
   defstruct [
     :id,
@@ -9,11 +10,12 @@ defmodule Teiserver.Account.Party do
 end
 
 defmodule Teiserver.Account.PartyLib do
-  # alias Phoenix.PubSub
-  alias Teiserver.{Account, Chat, CacheUser}
+  @moduledoc false
+  alias ExULID.ULID
+  alias Teiserver.Account
   alias Teiserver.Account.Party
+  alias Teiserver.Account.User
   alias Teiserver.Data.Types, as: T
-  alias Phoenix.PubSub
 
   @spec colours() :: atom
   def colours, do: :primary2
@@ -28,7 +30,7 @@ defmodule Teiserver.Account.PartyLib do
         nil
 
       %{leader: leader} ->
-        Account.get_username(leader)
+        Account.get_username_by_id(leader)
     end
   end
 
@@ -43,19 +45,19 @@ defmodule Teiserver.Account.PartyLib do
 
   @spec party_exists?(T.party_id()) :: boolean()
   def party_exists?(party_id) do
-    case Horde.Registry.lookup(Teiserver.PartyRegistry, party_id) do
-      [{_pid, _}] -> true
-      _ -> false
+    case Registry.lookup(Teiserver.PartyRegistry, party_id) do
+      [{_pid, _value}] -> true
+      _other -> false
     end
   end
 
   @spec list_party_ids() :: [T.party_id()]
-  def list_party_ids() do
-    Horde.Registry.select(Teiserver.PartyRegistry, [{{:"$1", :_, :_}, [], [:"$1"]}])
+  def list_party_ids do
+    Registry.select(Teiserver.PartyRegistry, [{{:"$1", :_, :_}, [], [:"$1"]}])
   end
 
   @spec list_parties() :: [T.party()]
-  def list_parties() do
+  def list_parties do
     list_party_ids()
     |> list_parties()
   end
@@ -67,12 +69,12 @@ defmodule Teiserver.Account.PartyLib do
   end
 
   # Create
-  @spec create_party(T.userid()) :: T.party()
+  @spec create_party(User.id()) :: T.party()
   def create_party(nil), do: nil
 
   def create_party(leader_id) do
     party = %Party{
-      id: ExULID.ULID.generate(),
+      id: ULID.generate(),
       leader: leader_id,
       members: [leader_id],
       pending_invites: []
@@ -83,32 +85,32 @@ defmodule Teiserver.Account.PartyLib do
   end
 
   # Members
-  @spec create_party_invite(T.party_id(), T.userid()) :: :ok | nil
+  @spec create_party_invite(T.party_id(), User.id()) :: :ok | nil
   def create_party_invite(party_id, userid) when is_integer(userid) do
     cast_party(party_id, {:create_invite, userid})
   end
 
-  @spec cancel_party_invite(T.party_id(), T.userid()) :: :ok | nil
+  @spec cancel_party_invite(T.party_id(), User.id()) :: :ok | nil
   def cancel_party_invite(party_id, userid) when is_integer(userid) do
     cast_party(party_id, {:cancel_invite, userid})
   end
 
-  @spec accept_party_invite(T.party_id(), T.userid()) :: {true, map()} | {false, String.t()} | nil
+  @spec accept_party_invite(T.party_id(), User.id()) :: {true, map()} | {false, String.t()} | nil
   def accept_party_invite(party_id, userid) when is_integer(userid) do
     call_party(party_id, {:accept_invite, userid})
   end
 
-  @spec leave_party(T.party_id(), T.userid()) :: :ok | nil
+  @spec leave_party(T.party_id(), User.id()) :: :ok | nil
   def leave_party(party_id, userid) when is_integer(userid) do
     cast_party(party_id, {:member_leave, userid})
   end
 
-  @spec kick_user_from_party(T.party_id(), T.userid()) :: :ok | nil
+  @spec kick_user_from_party(T.party_id(), User.id()) :: :ok | nil
   def kick_user_from_party(party_id, userid) when is_integer(userid) do
     cast_party(party_id, {:kick_member, userid})
   end
 
-  @spec move_user_to_party(T.party_id(), T.userid()) :: :ok | nil
+  @spec move_user_to_party(T.party_id(), User.id()) :: :ok | nil
   def move_user_to_party(party_id, userid) when is_integer(userid) do
     cast_party(party_id, {:add_member, userid})
   end
@@ -142,9 +144,9 @@ defmodule Teiserver.Account.PartyLib do
 
   @spec get_party_pid(T.party_id()) :: pid() | nil
   def get_party_pid(party_id) do
-    case Horde.Registry.lookup(Teiserver.PartyRegistry, party_id) do
-      [{pid, _}] -> pid
-      _ -> nil
+    case Registry.lookup(Teiserver.PartyRegistry, party_id) do
+      [{pid, _value}] -> pid
+      _other -> nil
     end
   end
 
@@ -168,67 +170,9 @@ defmodule Teiserver.Account.PartyLib do
 
           # If the process has somehow died, we just return nil
         catch
-          :exit, _ ->
+          :exit, _reason ->
             nil
         end
     end
-  end
-
-  @spec say(T.userid(), T.party_id(), String.t()) :: :ok | nil
-  def say(userid, party_id, msg) do
-    case party_exists?(party_id) do
-      false -> nil
-      true -> do_say(userid, party_id, msg)
-    end
-  end
-
-  @spec do_say(T.userid(), T.party_id(), String.t()) :: :ok | nil
-  defp do_say(userid, party_id, msg) do
-    msg = trim_message(msg)
-    user = Account.get_user_by_id(userid)
-
-    allowed =
-      cond do
-        CacheUser.is_restricted?(user, ["All chat"]) -> false
-        true -> true
-      end
-
-    if allowed do
-      persist_message(userid, msg, party_id)
-
-      PubSub.broadcast(
-        Teiserver.PubSub,
-        "teiserver_party:#{party_id}",
-        %{
-          channel: "teiserver_party:#{party_id}",
-          event: :message,
-          party_id: party_id,
-          sender_id: userid,
-          message: msg
-        }
-      )
-
-      :ok
-    else
-      nil
-    end
-  end
-
-  @spec persist_message(T.userid(), String.t(), T.party_id()) :: any
-  def persist_message(userid, msg, party_id) do
-    Chat.create_party_message(%{
-      content: msg,
-      party_id: party_id,
-      inserted_at: Timex.now(),
-      user_id: userid
-    })
-  end
-
-  defp trim_message(msg) when is_list(msg) do
-    Enum.join(msg, "\n") |> trim_message()
-  end
-
-  defp trim_message(msg) do
-    String.trim(msg)
   end
 end

@@ -4,11 +4,13 @@ defmodule Mix.Tasks.Teiserver.UpdateUserPermissions do
   mix teiserver.update_user_permissions
   """
 
-  use Mix.Task
-  require Logger
+  alias Ecto.Adapters.SQL
   alias Teiserver.Account
-  alias Teiserver.Repo
+  alias Teiserver.Account.Role
   alias Teiserver.Account.RoleLib
+  alias Teiserver.Repo
+
+  use Mix.Task
 
   def run(_args) do
     Application.ensure_all_started(:teiserver)
@@ -21,7 +23,7 @@ defmodule Mix.Tasks.Teiserver.UpdateUserPermissions do
       permissions =
         roles
         |> Enum.map(fn role_name ->
-          role_def = RoleLib.role_data(role_name)
+          %Role{} = role_def = RoleLib.role_data(role_name)
           [role_name | role_def.contains]
         end)
         |> List.flatten()
@@ -35,12 +37,12 @@ defmodule Mix.Tasks.Teiserver.UpdateUserPermissions do
     end)
   end
 
-  defp get_user_ids() do
+  defp get_user_ids do
     query = """
       select id from account_users
     """
 
-    results = Ecto.Adapters.SQL.query!(Repo, query, [])
+    results = SQL.query!(Repo, query, [])
 
     results.rows
     |> Enum.map(fn [userid] ->

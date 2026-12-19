@@ -1,13 +1,27 @@
 defmodule TeiserverWeb.Tachyon.PartyTest do
-  use TeiserverWeb.ConnCase, async: false
-  alias Teiserver.Support.Tachyon
+  alias Teiserver.Party
+  alias Teiserver.Player.SessionRegistry
   alias Teiserver.Support.Polling
+  alias Teiserver.Support.Tachyon
+  use TeiserverWeb.ConnCase, async: false
 
   describe "create" do
     setup [{Tachyon, :setup_client}]
 
-    test "works", %{client: client} do
-      assert %{"status" => "success"} = Tachyon.create_party!(client)
+    test "works", %{client: client, user: user} do
+      assert %{
+               "status" => "success",
+               "data" => %{
+                 "party" => %{
+                   "id" => _party_id,
+                   "members" => [member],
+                   "maxMembers" => _max_members,
+                   "invited" => []
+                 }
+               }
+             } = Tachyon.create_party!(client)
+
+      assert member["userId"] == to_string(user.id)
     end
 
     test "cannot join 2 parties", %{client: client} do
@@ -26,9 +40,9 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
     end
 
     test "can leave party", %{client: client} = ctx do
-      {:ok, party_id: party_id} = setup_party(ctx)
+      {:ok, party: party} = setup_party(ctx)
       assert %{"status" => "success"} = Tachyon.leave_party!(client)
-      Polling.poll_until_nil(fn -> Teiserver.Party.lookup(party_id) end)
+      Polling.poll_until_nil(fn -> Party.lookup(party["id"]) end)
     end
   end
 
@@ -66,7 +80,8 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
                Tachyon.invite_to_party!(ctx.client, user2.id)
     end
 
-    test "works", %{party_id: party_id} = ctx do
+    test "works", ctx do
+      party_id = ctx.party["id"]
       ctx2 = setup_client()
 
       assert %{"status" => "success"} = Tachyon.invite_to_party!(ctx.client, ctx2.user.id)
@@ -74,7 +89,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       assert %{"commandId" => "party/invited", "data" => %{"party" => data}} =
                Tachyon.recv_message!(ctx2.client)
 
-      assert %{"id" => ^party_id, "members" => [m1]} = data
+      assert %{"id" => ^party_id, "members" => [m1], "maxMembers" => 3} = data
       assert m1["userId"] == to_string(ctx.user.id)
 
       assert %{"commandId" => "party/updated", "data" => ^data} =
@@ -102,7 +117,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
                Tachyon.accept_party_invite!(ctx2.client, "not-a-party-id")
 
       assert %{"status" => "failed", "reason" => "invalid_request"} =
-               Tachyon.accept_party_invite!(ctx2.client, ctx.party_id)
+               Tachyon.accept_party_invite!(ctx2.client, ctx.party["id"])
     end
 
     test "accept invite works", ctx do
@@ -140,7 +155,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       ctx2 = setup_client()
       target = setup_client()
 
-      assert %{"status" => "success", "data" => %{"partyId" => party2_id}} =
+      assert %{"status" => "success", "data" => %{"party" => %{"id" => party2_id}}} =
                Tachyon.create_party!(ctx2.client)
 
       # invite `target` to both parties
@@ -153,7 +168,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx2.client)
 
       # accept one invite
-      Tachyon.accept_party_invite!(target.client, ctx.party_id)
+      Tachyon.accept_party_invite!(target.client, ctx.party["id"])
       assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(target.client)
       assert %{"status" => "success"} = Tachyon.leave_party!(target.client)
 
@@ -162,6 +177,51 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
 
       assert %{"commandId" => "party/updated", "data" => %{"id" => ^party2_id}} =
                Tachyon.recv_message!(target.client)
+    end
+
+    test "accepting invite makes user leave other party", ctx do
+      ctx2 = setup_client()
+      target = setup_client()
+
+      assert %{"status" => "success", "data" => %{"party" => %{"id" => party2_id}}} =
+               Tachyon.create_party!(ctx2.client)
+
+      # invite `target` to both parties
+      assert %{"status" => "success"} = Tachyon.invite_to_party!(ctx.client, target.user.id)
+      assert %{"status" => "success"} = Tachyon.invite_to_party!(ctx2.client, target.user.id)
+
+      assert %{"commandId" => "party/invited"} = Tachyon.recv_message!(target.client)
+      assert %{"commandId" => "party/invited"} = Tachyon.recv_message!(target.client)
+      assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx.client)
+      assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx2.client)
+
+      # accept one invite
+      Tachyon.accept_party_invite!(target.client, ctx.party["id"])
+      assert %{"commandId" => "party/updated"} = updated1 = Tachyon.recv_message!(target.client)
+      assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx.client)
+
+      assert Enum.any?(updated1["data"]["members"], fn m ->
+               m["userId"] == to_string(target.user.id)
+             end)
+
+      # accept the other invite
+      %{"status" => "success"} = Tachyon.accept_party_invite!(target.client, party2_id)
+
+      assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(target.client)
+
+      assert %{"commandId" => "party/updated"} =
+               party1_updated = Tachyon.recv_message!(ctx.client)
+
+      refute Enum.any?(party1_updated["data"]["members"], fn m ->
+               m["userId"] == to_string(target.user.id)
+             end)
+
+      assert %{"commandId" => "party/updated"} =
+               party2_updated = Tachyon.recv_message!(ctx2.client)
+
+      assert Enum.any?(party2_updated["data"]["members"], fn m ->
+               m["userId"] == to_string(target.user.id)
+             end)
     end
 
     test "cannot decline for non existing party", ctx do
@@ -173,7 +233,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       ctx2 = setup_client()
 
       assert %{"status" => "failed", "reason" => "invalid_request"} =
-               Tachyon.decline_party_invite!(ctx2.client, ctx.party_id)
+               Tachyon.decline_party_invite!(ctx2.client, ctx.party["id"])
     end
 
     test "can decline", ctx do
@@ -183,14 +243,15 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx.client)
       assert %{"commandId" => "party/invited"} = Tachyon.recv_message!(ctx2.client)
 
-      assert %{"status" => "success"} = Tachyon.decline_party_invite!(ctx2.client, ctx.party_id)
+      assert %{"status" => "success"} =
+               Tachyon.decline_party_invite!(ctx2.client, ctx.party["id"])
 
       assert %{"commandId" => "party/updated", "data" => data} = Tachyon.recv_message!(ctx.client)
       assert data["invited"] == []
 
       # cannot decline twice
       assert %{"status" => "failed", "reason" => "invalid_request"} =
-               Tachyon.decline_party_invite!(ctx2.client, ctx.party_id)
+               Tachyon.decline_party_invite!(ctx2.client, ctx.party["id"])
     end
 
     test "cannot cancel non existing invites", ctx do
@@ -222,22 +283,29 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
 
       # invite is now invalid
       assert %{"status" => "failed", "reason" => "invalid_request"} =
-               Tachyon.accept_party_invite!(ctx2.client, ctx.party_id)
+               Tachyon.accept_party_invite!(ctx2.client, ctx.party["id"])
 
       assert %{"commandId" => "party/updated", "data" => data} = Tachyon.recv_message!(ctx.client)
       assert data["invited"] == []
     end
 
-    test "max size enforced", ctx do
-      Teiserver.Party.update_max_size(2)
+    test "max size enforced", _ctx do
+      Party.update_max_size(2)
+      creator = setup_client()
+      setup_party(creator.client)
+
       ok_client = setup_client()
-      assert %{"status" => "success"} = Tachyon.invite_to_party!(ctx.client, ok_client.user.id)
-      assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx.client)
+
+      assert %{"status" => "success"} =
+               Tachyon.invite_to_party!(creator.client, ok_client.user.id)
+
+      assert %{"commandId" => "party/updated", "data" => %{"maxMembers" => 2}} =
+               Tachyon.recv_message!(creator.client)
 
       at_capacity_ctx = setup_client()
 
       assert %{"status" => "failed", "reason" => "invalid_request"} =
-               Tachyon.invite_to_party!(ctx.client, at_capacity_ctx.user.id)
+               Tachyon.invite_to_party!(creator.client, at_capacity_ctx.user.id)
     end
 
     test "timeout for invites", ctx do
@@ -246,7 +314,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx.client)
       assert %{"commandId" => "party/invited"} = Tachyon.recv_message!(ctx2.client)
 
-      party_pid = Teiserver.Party.lookup(ctx.party_id)
+      party_pid = Party.lookup(ctx.party["id"])
       send(party_pid, {:invite_timeout, ctx2.user.id})
 
       assert %{"commandId" => "party/updated", "data" => updated} =
@@ -254,6 +322,35 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
 
       assert updated["invited"] == []
       assert %{"commandId" => "party/removed"} = Tachyon.recv_message!(ctx2.client)
+    end
+
+    test "maxMembers is included in party state", ctx do
+      ctx2 = setup_client()
+      assert %{"status" => "success"} = Tachyon.invite_to_party!(ctx.client, ctx2.user.id)
+
+      assert %{
+               "commandId" => "party/invited",
+               "data" => %{"party" => %{"maxMembers" => 3}}
+             } = Tachyon.recv_message!(ctx2.client)
+
+      assert %{
+               "commandId" => "party/updated",
+               "data" => %{"maxMembers" => 3}
+             } = Tachyon.recv_message!(ctx.client)
+    end
+
+    test "maxMembers reflects config at party creation time" do
+      Party.update_max_size(5)
+      creator = setup_client()
+      setup_party(creator.client)
+
+      ctx2 = setup_client()
+      assert %{"status" => "success"} = Tachyon.invite_to_party!(creator.client, ctx2.user.id)
+
+      assert %{
+               "commandId" => "party/invited",
+               "data" => %{"party" => %{"maxMembers" => 5}}
+             } = Tachyon.recv_message!(ctx2.client)
     end
   end
 
@@ -356,7 +453,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       Tachyon.invite_to_party!(ctx.client, invited.user.id)
       assert %{"commandId" => "party/invited"} = Tachyon.recv_message!(invited.client)
       assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx.client)
-      Tachyon.decline_party_invite!(invited.client, ctx.party_id)
+      Tachyon.decline_party_invite!(invited.client, ctx.party["id"])
       assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx.client)
 
       Tachyon.disconnect!(invited.client)
@@ -375,24 +472,24 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
 
     test "last member disconnecting terminates party", ctx do
       Tachyon.disconnect!(ctx.client)
-      Polling.poll_until_nil(fn -> Teiserver.Party.lookup(ctx.party_id) end)
+      Polling.poll_until_nil(fn -> Party.lookup(ctx.party["id"]) end)
     end
   end
 
   test "handle party server going down" do
     ctx1 = setup_client()
 
-    assert %{"status" => "success", "data" => %{"partyId" => party_id}} =
+    assert %{"status" => "success", "data" => %{"party" => %{"id" => party_id}}} =
              Tachyon.create_party!(ctx1.client)
 
     ctx2 = setup_client()
-    Polling.poll_until_some(fn -> Teiserver.Party.lookup(party_id) end)
+    Polling.poll_until_some(fn -> Party.lookup(party_id) end)
 
     Tachyon.invite_to_party!(ctx1.client, ctx2.user.id)
     assert %{"commandId" => "party/invited"} = Tachyon.recv_message!(ctx2.client)
     assert %{"commandId" => "party/updated"} = Tachyon.recv_message!(ctx1.client)
 
-    Process.exit(Teiserver.Party.lookup(party_id), :kill)
+    party_id |> Party.lookup() |> Process.exit(:kill)
 
     assert %{"commandId" => "party/removed"} = Tachyon.recv_message!(ctx1.client)
     assert %{"commandId" => "party/removed"} = Tachyon.recv_message!(ctx2.client)
@@ -404,7 +501,7 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
     ctx2 = setup_client()
     invite_and_accept([ctx.client], ctx2.client, ctx2.user.id)
 
-    Process.exit(Teiserver.Player.SessionRegistry.lookup(ctx2.user.id), :kill)
+    ctx2.user.id |> SessionRegistry.lookup() |> Process.exit(:kill)
     assert %{"commandId" => "party/updated", "data" => data} = Tachyon.recv_message!(ctx.client)
     assert length(data["members"]) == 1
     assert hd(data["members"])["userId"] == to_string(ctx.user.id)
@@ -422,12 +519,12 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
       user = Tachyon.create_user()
       %{client: client} = Tachyon.connect(user)
 
-      assert %{"status" => "success", "data" => %{"partyId" => party_id}} =
+      assert %{"status" => "success", "data" => %{"party" => %{"id" => party_id}}} =
                Tachyon.create_party!(client)
 
       ctx2 = setup_client()
 
-      assert %{"status" => "success", "data" => %{"partyId" => party2_id}} =
+      assert %{"status" => "success", "data" => %{"party" => %{"id" => party2_id}}} =
                Tachyon.create_party!(ctx2.client)
 
       Tachyon.invite_to_party!(ctx2.client, user.id)
@@ -440,77 +537,29 @@ defmodule TeiserverWeb.Tachyon.PartyTest do
         "data" => %{"user" => %{"invitedToParties" => [invited_to]} = event}
       } = Tachyon.recv_message!(client)
 
-      assert %{"party" => %{"id" => ^party_id}} = event
+      assert %{"party" => %{"id" => ^party_id, "maxMembers" => 3}} = event
       assert invited_to["id"] == party2_id
       assert hd(invited_to["invited"])["userId"] == to_string(user.id)
-    end
-  end
-
-  describe "party restoration" do
-    setup [{Tachyon, :setup_client}]
-
-    test "parties stays across restart", %{client: client, token: token} do
-      Teiserver.Tachyon.enable_state_restoration()
-      assert %{"status" => "success", "data" => data} = Tachyon.create_party!(client)
-      %{"partyId" => party_id} = data
-
-      Teiserver.Tachyon.restart_system()
-      assert {:error, :disconnected} == Tachyon.recv_message(client)
-
-      client = Tachyon.connect(token, swallow_first_event: false)
-
-      {:ok, %{"commandId" => "user/self", "data" => data}} = Tachyon.recv_message(client)
-      assert get_in(data, ["user", "party", "id"]) == party_id
-
-      # make sure the session correctly monitors the session
-      Teiserver.Party.lookup(party_id)
-      |> Process.exit(:kill)
-
-      %{"commandId" => "party/removed"} = Tachyon.recv_message!(client)
-    end
-
-    test "parties invites stays across restart", %{client: client} do
-      Teiserver.Tachyon.enable_state_restoration()
-      assert %{"status" => "success", "data" => data} = Tachyon.create_party!(client)
-      %{"partyId" => party_id} = data
-      ctx2 = setup_client()
-
-      assert %{"status" => "success"} = Tachyon.invite_to_party!(client, ctx2.user.id)
-      assert %{"commandId" => "party/invited"} = Tachyon.recv_message!(ctx2.client)
-
-      Teiserver.Tachyon.restart_system()
-      assert {:error, :disconnected} == Tachyon.recv_message(ctx2.client)
-
-      client = Tachyon.connect(ctx2.token, swallow_first_event: false)
-
-      {:ok, %{"commandId" => "user/self", "data" => data}} = Tachyon.recv_message(client)
-      assert [%{"id" => ^party_id}] = data["user"]["invitedToParties"]
-
-      # make sure the session correctly monitors the session
-      Teiserver.Party.lookup(party_id)
-      |> Process.exit(:kill)
-
-      %{"commandId" => "party/removed"} = Tachyon.recv_message!(client)
     end
   end
 
   defp setup_party(%{client: client}), do: setup_party(client)
 
   defp setup_party(client) do
-    assert %{"status" => "success", "data" => %{"partyId" => party_id}} =
+    assert %{"status" => "success", "data" => %{"party" => party}} =
              Tachyon.create_party!(client)
 
-    {:ok, party_id: party_id}
+    {:ok, party: party}
   end
 
-  defp setup_client() do
+  defp setup_client do
     {:ok, args} = Tachyon.setup_client()
     Map.new(args)
   end
 
   # convenient function to have a player invited to a party, it assumes
   # everything works fine.
-  defp invite_and_accept([client | _] = in_party, client_to_invite, user_id) do
+  defp invite_and_accept([client | _rest] = in_party, client_to_invite, user_id) do
     assert %{"status" => "success"} = Tachyon.invite_to_party!(client, user_id)
 
     assert %{"commandId" => "party/invited", "data" => %{"party" => %{"id" => party_id}}} =

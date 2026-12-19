@@ -1,9 +1,11 @@
 defmodule Teiserver.Moderation.ActionLib do
   @moduledoc false
-  use TeiserverWeb, :library
-  alias Teiserver.{Communication, Moderation}
+
+  alias Teiserver.Communication
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Moderation
   alias Teiserver.Moderation.Action
-  alias Teiserver.Helper.TimexHelper
+  use TeiserverWeb, :library
 
   # Functions
   @spec icon :: String.t()
@@ -55,8 +57,8 @@ defmodule Teiserver.Moderation.ActionLib do
   end
 
   @spec _search(Ecto.Query.t(), atom(), any()) :: Ecto.Query.t()
-  def _search(query, _, ""), do: query
-  def _search(query, _, nil), do: query
+  def _search(query, _key, ""), do: query
+  def _search(query, _key, nil), do: query
 
   def _search(query, :id, id) do
     from actions in query,
@@ -85,35 +87,35 @@ defmodule Teiserver.Moderation.ActionLib do
 
   def _search(query, :in_restrictions, restrictions) do
     from actions in query,
-      where: ^restrictions in actions.restrictions
+      where: array_overlap_a_in_b(actions.restrictions, ^List.wrap(restrictions))
   end
 
-  def _search(query, :not_in_restrictions, restrictions) when is_list(restrictions) do
+  def _search(query, :not_in_restrictions, restrictions) do
     from actions in query,
-      where: not array_overlap_a_in_b(actions.restrictions, ^restrictions)
+      where: not array_overlap_a_in_b(actions.restrictions, ^List.wrap(restrictions))
   end
 
   def _search(query, :expiry, "All"), do: query
 
   def _search(query, :expiry, "Completed only") do
     from actions in query,
-      where: actions.expires < ^Timex.now()
+      where: actions.expires < ^DateTime.utc_now()
   end
 
   def _search(query, :expiry, "Unexpired only") do
     from actions in query,
-      where: actions.expires > ^Timex.now()
+      where: actions.expires > ^DateTime.utc_now()
   end
 
   def _search(query, :expiry, "Unexpired not permanent") do
-    years = Timex.now() |> Timex.shift(years: 100)
+    years = DateTime.shift(DateTime.utc_now(), year: 100)
 
     from actions in query,
-      where: actions.expires > ^Timex.now() and actions.expires < ^years
+      where: actions.expires > ^DateTime.utc_now() and actions.expires < ^years
   end
 
   def _search(query, :expiry, "Permanent only") do
-    years = Timex.now() |> Timex.shift(years: 100)
+    years = DateTime.shift(DateTime.utc_now(), year: 100)
 
     from actions in query,
       where: actions.expires > ^years
@@ -121,7 +123,7 @@ defmodule Teiserver.Moderation.ActionLib do
 
   def _search(query, :expiry, "All active") do
     from actions in query,
-      where: actions.expires > ^Timex.now() or is_nil(actions.expires)
+      where: actions.expires > ^DateTime.utc_now() or is_nil(actions.expires)
   end
 
   def _search(query, :inserted_after, datetime) do
@@ -177,12 +179,6 @@ defmodule Teiserver.Moderation.ActionLib do
 
   def preload(query, preloads) do
     query = if :target in preloads, do: _preload_target(query), else: query
-    query = if :report_groups in preloads, do: _preload_report_groups(query), else: query
-
-    query =
-      if :report_group_reports_and_reporters in preloads,
-        do: _preload_report_group_reports_and_reporters(query),
-        else: query
 
     query
   end
@@ -194,22 +190,6 @@ defmodule Teiserver.Moderation.ActionLib do
       preload: [target: targets]
   end
 
-  @spec _preload_report_groups(Ecto.Query.t()) :: Ecto.Query.t()
-  def _preload_report_groups(query) do
-    from actions in query,
-      left_join: report_groups in assoc(actions, :report_groups),
-      preload: [report_groups: report_groups]
-  end
-
-  @spec _preload_report_group_reports_and_reporters(Ecto.Query.t()) :: Ecto.Query.t()
-  def _preload_report_group_reports_and_reporters(query) do
-    from actions in query,
-      left_join: report_groups in assoc(actions, :report_group),
-      left_join: reports in assoc(report_groups, :reports),
-      left_join: reporters in assoc(reports, :reporter),
-      preload: [report_group: {report_groups, reports: {reports, reporter: reporters}}]
-  end
-
   def generate_discord_message_text(nil), do: nil
 
   def generate_discord_message_text(action) do
@@ -217,17 +197,22 @@ defmodule Teiserver.Moderation.ActionLib do
       if Ecto.assoc_loaded?(action.target) do
         action
       else
-        Teiserver.Moderation.get_action(action.id,
+        Moderation.get_action(action.id,
           preload: [:target]
         )
       end
 
     if action do
       until =
-        if action.expires do
-          "**Until:** " <> TimexHelper.date_to_discord_str(action.expires)
-        else
-          "**Permanent**"
+        cond do
+          action.restrictions == ["Warning reminder"] ->
+            []
+
+          action.expires ->
+            "**Until:** " <> DateHelper.date_to_discord_str(action.expires)
+
+          true ->
+            "**Permanent**"
         end
 
       restriction_list = action.restrictions |> Enum.join(", ")

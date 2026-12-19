@@ -3,9 +3,10 @@ defmodule Teiserver.SpringHandleTest do
   These are tests just to ensure no errors are thrown. If you want to
   check the results coming back ensure you look at the auth and raw tests.
   """
-  use Teiserver.DataCase, async: false
-  alias Teiserver.TeiserverTestLib
+
   alias Teiserver.Protocols.SpringIn
+  alias Teiserver.TeiserverTestLib
+  use Teiserver.DataCase, async: false
 
   test "LOGIN and EXIT" do
     state = TeiserverTestLib.mock_state_raw()
@@ -40,7 +41,6 @@ defmodule Teiserver.SpringHandleTest do
 
     for v <- values do
       resp = SpringIn.handle(v, state)
-      assert is_map(resp)
       assert Map.has_key?(resp, :user)
       assert Map.has_key?(resp, :lobby_host)
     end

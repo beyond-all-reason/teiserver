@@ -3,13 +3,16 @@ defmodule Mix.Tasks.Teiserver.FakePlaytime do
   Adds fake play time stats to all non bot users
   This will also be called by the teiserver.fakedata task
 
-  If you want to run this task invidually, use:
+  If you want to run this task individually, use:
   mix teiserver.fake_playtime
   """
 
+  alias Teiserver.Account
+  alias Teiserver.Account.Login
+
   use Mix.Task
+
   require Logger
-  alias Teiserver.{Account, CacheUser}
 
   def run(_args) do
     Application.ensure_all_started(:teiserver)
@@ -35,14 +38,14 @@ defmodule Mix.Tasks.Teiserver.FakePlaytime do
 
     # Now recalculate ranks
     # This calc would usually be done in do_login
-    rank = CacheUser.calculate_rank(user_id)
+    rank = Login.calculate_rank(user_id)
 
     Account.update_user_stat(user_id, %{
       rank: rank
     })
   end
 
-  defp random_playtime() do
+  defp random_playtime do
     hours =
       case get_player_experience() do
         :just_installed -> Enum.random(0..4)
@@ -60,7 +63,7 @@ defmodule Mix.Tasks.Teiserver.FakePlaytime do
       0 -> :just_installed
       1 -> :beginner
       2 -> :average
-      _ -> :pro
+      _other -> :pro
     end
   end
 end

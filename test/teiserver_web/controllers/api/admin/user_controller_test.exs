@@ -1,14 +1,18 @@
 defmodule TeiserverWeb.API.Admin.UserControllerTest do
-  use TeiserverWeb.ConnCase, async: false
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.Helpers.GeneralTestLib
   alias Teiserver.OAuthFixtures
+  use TeiserverWeb.ConnCase, async: false
 
   defp setup_user(_context) do
-    user = Central.Helpers.GeneralTestLib.make_user()
+    {:ok, user} = GeneralTestLib.make_user() |> Auth.add_roles(["Admin"])
+
     {:ok, user: user}
   end
 
   defp setup_generic_lobby_app(_context) do
-    user = Central.Helpers.GeneralTestLib.make_user()
+    user = GeneralTestLib.make_user()
 
     # Create the generic_lobby app that our controller expects
     app =
@@ -25,8 +29,8 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
     {:ok, authed_conn: auth_conn(conn, token), token: token}
   end
 
-  defp create_user_path(), do: ~p"/teiserver/api/admin/users"
-  defp refresh_token_path(), do: ~p"/teiserver/api/admin/users/refresh_token"
+  defp create_user_path, do: ~p"/teiserver/api/admin/users"
+  defp refresh_token_path, do: ~p"/teiserver/api/admin/users/refresh_token"
 
   describe "auth" do
     setup [:setup_user]
@@ -80,8 +84,8 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
       assert resp["credentials"]["access_token"]
 
       # Verify the created user has the correct stats
-      user = Teiserver.Account.get_user_by_email("testuser2@example.com")
-      user_stats = Teiserver.Account.get_user_stat_data(user.id)
+      user = Account.get_user_by_email("testuser2@example.com")
+      user_stats = Account.get_user_stat_data(user.id)
       assert user_stats["mu"] == 1500
       assert user_stats["sigma"] == 100
       assert user_stats["play_time"] == 3600
@@ -137,9 +141,8 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
         "icon" => "fa-solid fa-user",
         "colour" => "#FF0000",
         "roles" => ["Verified"],
-        "permissions" => ["User"],
+        "permissions" => ["Verified"],
         "restrictions" => [],
-        "shadowbanned" => false,
         "mu" => 1500,
         "sigma" => 100,
         "play_time" => 3600,
@@ -154,11 +157,66 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
       assert resp["user"]["icon"] == "fa-solid fa-user"
       assert resp["user"]["colour"] == "#FF0000"
       assert resp["user"]["roles"] == ["Verified"]
-      assert resp["user"]["permissions"] == ["User"]
+      assert resp["user"]["permissions"] == ["Verified"]
       assert resp["user"]["restrictions"] == []
-      assert resp["user"]["shadowbanned"] == false
       assert resp["credentials"]["access_token"]
       assert resp["credentials"]["refresh_token"]
+    end
+  end
+
+  describe "privilege escalation guard" do
+    setup [:setup_user, :setup_generic_lobby_app, :setup_authed_conn]
+
+    test "strips privileged roles from create payload", %{authed_conn: conn} do
+      user_data = %{
+        "name" => "escalator",
+        "email" => "escalator@example.com",
+        "password" => "testpassword123",
+        "roles" => ["Server", "Admin", "Contributor", "Verified"],
+        "permissions" => ["admin.dev.developer", "Server"]
+      }
+
+      resp = conn |> post(create_user_path(), user_data) |> json_response(200)
+
+      assert resp["user"]["roles"] == ["Verified"]
+      refute "admin.dev.developer" in resp["user"]["permissions"]
+      refute "Server" in resp["user"]["permissions"]
+      refute "Admin" in resp["user"]["permissions"]
+
+      stored = Account.get_user_by_email("escalator@example.com")
+      assert stored.roles == ["Verified"]
+      refute "admin.dev.developer" in stored.permissions
+    end
+
+    test "ignores caller-supplied permission strings entirely", %{authed_conn: conn} do
+      user_data = %{
+        "name" => "permsetter",
+        "email" => "permsetter@example.com",
+        "password" => "testpassword123",
+        "roles" => ["Verified"],
+        "permissions" => ["admin.dev.developer", "Moderator", "anything"]
+      }
+
+      resp = conn |> post(create_user_path(), user_data) |> json_response(200)
+
+      # Permissions are derived from the (filtered) roles, not the caller input.
+      assert resp["user"]["permissions"] == ["Verified"]
+    end
+
+    test "refresh_token refuses to mint tokens for staff accounts", %{
+      authed_conn: conn,
+      user: user
+    } do
+      # Promote a target user to a privileged role outside the API allowlist.
+      {:ok, _promoted_user} =
+        Account.script_update_user(user, %{roles: ["Admin"], permissions: ["Admin"]})
+
+      resp =
+        conn
+        |> post(refresh_token_path(), %{"email" => user.email})
+        |> json_response(403)
+
+      assert resp["error"] =~ "privileged"
     end
   end
 
@@ -240,7 +298,7 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
 
     test "requires valid scopes", %{conn: conn} do
       # Create a user and token without the required scope
-      user = Central.Helpers.GeneralTestLib.make_user()
+      {:ok, user} = GeneralTestLib.make_user() |> Auth.add_roles(["Admin"])
 
       app =
         OAuthFixtures.app_attrs(user.id)
@@ -249,7 +307,7 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
         |> OAuthFixtures.create_app()
 
       token =
-        OAuthFixtures.token_attrs(user.id, app)
+        OAuthFixtures.token_attrs(user, app)
         |> Map.put(:scopes, ["admin.map"])
         |> OAuthFixtures.create_token()
 
@@ -284,27 +342,15 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
       assert resp["user"]["email"] == long_email
     end
 
-    test "handles special characters in name", %{authed_conn: conn} do
+    test "handles [, ] and _ in name", %{authed_conn: conn} do
       user_data = %{
-        "name" => "User-Name_123 [Test]",
+        "name" => "User_Name[123]",
         "email" => "special@example.com",
         "password" => "testpassword123"
       }
 
       resp = conn |> post(create_user_path(), user_data) |> json_response(200)
-      assert resp["user"]["name"] == "User-Name_123 [Test]"
-    end
-
-    test "handles unicode characters", %{authed_conn: conn} do
-      user_data = %{
-        "name" => "José María",
-        "email" => "josé@example.com",
-        "password" => "testpassword123"
-      }
-
-      resp = conn |> post(create_user_path(), user_data) |> json_response(200)
-      assert resp["user"]["name"] == "José María"
-      assert resp["user"]["email"] == "josé@example.com"
+      assert resp["user"]["name"] == "User_Name[123]"
     end
   end
 

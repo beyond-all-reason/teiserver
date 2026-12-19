@@ -1,20 +1,15 @@
 defmodule Teiserver.Logging.LoggingTestLib do
   @moduledoc false
-  use TeiserverWeb, :library
 
-  alias Teiserver.Logging.PageViewLog
-  alias Teiserver.Logging.PageViewLogLib
-  alias Teiserver.Logging.AuditLog
-
+  alias Teiserver.AccountFixtures
+  alias Teiserver.Logging
   alias Teiserver.Logging.AggregateViewLog
   alias Teiserver.Logging.AggregateViewLogLib
+  alias Teiserver.Logging.AuditLog
+  alias Teiserver.Logging.PageViewLog
+  alias Teiserver.Logging.PageViewLogLib
 
-  # def get_audit_log(conn, action) do
-  #   Logging.list_audit_logs(search: [
-  #     user_id: conn.assigns[:current_user].id,
-  #     action: action
-  #   ])
-  # end
+  use TeiserverWeb, :library
 
   def new_page_view_log(user, data \\ %{}) do
     PageViewLog.changeset(%PageViewLog{}, %{
@@ -59,49 +54,12 @@ defmodule Teiserver.Logging.LoggingTestLib do
     |> Repo.insert!()
   end
 
-  def seed(existing) do
-    users = existing[:users]
-
-    page_view_logs =
-      users
-      |> Enum.map(fn u ->
-        1..6
-        |> Enum.map(fn _ ->
-          new_page_view_log(u)
-        end)
-      end)
-
-    audit_logs =
-      users
-      |> Enum.map(fn u ->
-        1..6
-        |> Enum.map(fn _ ->
-          fake_audit_log(u)
-        end)
-      end)
-
-    aggregate_logs =
-      4..14
-      |> Enum.map(fn i ->
-        Timex.beginning_of_day(Timex.now())
-        |> Timex.shift(days: -i)
-        |> fake_aggregate_log()
-      end)
-
-    existing ++
-      [
-        page_view_logs: page_view_logs,
-        audit_logs: audit_logs,
-        aggregate_logs: aggregate_logs
-      ]
-  end
-
   @spec logging_setup(List.t()) :: {:ok, List.t()}
   @spec logging_setup(List.t(), List.t()) :: {:ok, List.t()}
   def logging_setup(existing, flags \\ []) do
     {:ok, existing} = existing
 
-    dud_user = existing[:dud_user]
+    user = AccountFixtures.user_fixture()
 
     aggregate_logs =
       if flags[:aggregate_logs] do
@@ -113,7 +71,7 @@ defmodule Teiserver.Logging.LoggingTestLib do
     page_view_logs =
       if flags[:page_view_logs] do
         PageViewLogLib.get_page_view_logs()
-        |> PageViewLogLib.search(user_id: dud_user.id)
+        |> PageViewLogLib.search(user_id: user.id)
         |> Repo.all()
       end
 
@@ -123,5 +81,10 @@ defmodule Teiserver.Logging.LoggingTestLib do
          aggregate_logs: aggregate_logs,
          page_view_logs: page_view_logs
        ]}
+  end
+
+  def get_most_recent_audit_log_for_user(user_id) do
+    Logging.list_audit_logs(where: [user_id: user_id], limit: 1, order_by: "Newest first")
+    |> List.first()
   end
 end

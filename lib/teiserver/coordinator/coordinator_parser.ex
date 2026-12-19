@@ -1,12 +1,12 @@
 defmodule Teiserver.Coordinator.Parser do
-  require Logger
-  alias Teiserver.Coordinator
-  alias Teiserver.Data.Types, as: T
+  @moduledoc false
+  alias Teiserver.Account.User
   alias Teiserver.Battle
+  alias Teiserver.Coordinator
 
   @passthrough ~w(explain)
 
-  @spec handle_in(Types.userid(), String.t(), Types.lobby_id()) :: :say | :handled
+  @spec handle_in(User.id(), String.t(), Types.lobby_id()) :: :say | :handled
   def handle_in(userid, msg, lobby_id) do
     lobby = Battle.get_lobby(lobby_id)
 
@@ -31,8 +31,8 @@ defmodule Teiserver.Coordinator.Parser do
     end
   end
 
-  @spec parse_and_handle(Types.userid(), String.t(), map()) :: :handled
-  defp parse_and_handle(_, _, nil), do: :handled
+  @spec parse_and_handle(User.id(), String.t(), map()) :: :handled
+  defp parse_and_handle(_userid, _msg, nil), do: :handled
 
   defp parse_and_handle(userid, msg, battle) do
     cmd = parse_command(userid, msg)
@@ -40,7 +40,7 @@ defmodule Teiserver.Coordinator.Parser do
     :handled
   end
 
-  @spec parse_command(T.userid(), String.t()) :: map()
+  @spec parse_command(User.id(), String.t()) :: map()
   def parse_command(userid, string) do
     %{
       raw: string,
@@ -66,15 +66,15 @@ defmodule Teiserver.Coordinator.Parser do
 
   @spec parse_command_name(map()) :: map()
   defp parse_command_name(%{remaining: string} = cmd) do
-    case Regex.run(~r/\$([a-z0-9\-\?]+) ?/, string) do
-      [_, command_name] ->
+    case Regex.run(~r/\$([a-zA-Z0-9\-\?]+) ?/, string) do
+      [_full, command_name] ->
         %{
           cmd
-          | command: command_name,
+          | command: String.downcase(command_name),
             remaining: String.slice(string, String.length(command_name) + 2, 999)
         }
 
-      _ ->
+      _no_match ->
         cmd
     end
   end

@@ -1,8 +1,11 @@
 defmodule Teiserver.Logging.Tasks.PersistServerDayTaskTest do
   @moduledoc false
-  use Teiserver.DataCase
-  alias Teiserver.{Logging, Account, CacheUser}
+
+  alias Teiserver.Account
+  alias Teiserver.AccountFixtures
+  alias Teiserver.Logging
   alias Teiserver.Logging.Tasks.PersistServerDayTask
+  use Teiserver.DataCase
 
   test "perform task" do
     # Make some data
@@ -12,28 +15,25 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTaskTest do
     assert :ok == PersistServerDayTask.perform(%{})
 
     # Now ensure it ran
-    log = Logging.get_server_day_log(Timex.to_date({2021, 1, 1}))
+    log = Date.new!(2021, 1, 1) |> Logging.get_server_day_log()
 
-    assert log.date == Timex.to_date({2021, 1, 1})
+    assert log.date == Date.new!(2021, 1, 1)
     assert is_integer(log.data["aggregates"]["minutes"]["lobby"])
   end
 
-  defp create_minute_data() do
-    all_ids =
-      Account.list_users()
-      |> Enum.map(fn u -> u.id end)
+  defp create_minute_data do
+    AccountFixtures.user_fixture()
+    AccountFixtures.user_fixture()
 
     user_ids =
-      all_ids
-      |> CacheUser.list_users()
-      |> Enum.filter(fn u -> u.bot == false end)
-      |> Enum.map(fn u -> u.id end)
+      Account.list_users(search: [not_has_role: "Bot"], limit: :infinity, select: [:id])
+      |> Enum.map(fn %{id: id} -> id end)
 
     [u1, u2 | remaining] = user_ids
 
     [
       %{
-        "timestamp" => Timex.to_datetime({{2021, 1, 1}, {1, 1, 0}}, :local),
+        "timestamp" => DateTime.new!(~D[2021-01-01], ~T[01:01:00], "Etc/UTC"),
         "data" => %{
           "battle" => %{"in_progress" => 1, "lobby" => 2, "total" => 3},
           "client" => %{
@@ -46,7 +46,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTaskTest do
         }
       },
       %{
-        "timestamp" => Timex.to_datetime({{2021, 1, 1}, {1, 2, 0}}, :local),
+        "timestamp" => DateTime.new!(~D[2021-01-01], ~T[01:02:00], "Etc/UTC"),
         "data" => %{
           "battle" => %{"in_progress" => 1, "lobby" => 2, "total" => 3},
           "client" => %{
@@ -59,7 +59,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTaskTest do
         }
       },
       %{
-        "timestamp" => Timex.to_datetime({{2021, 1, 1}, {1, 3, 0}}, :local),
+        "timestamp" => DateTime.new!(~D[2021-01-01], ~T[01:03:00], "Etc/UTC"),
         "data" => %{
           "battle" => %{"in_progress" => 4, "lobby" => 4, "total" => 8},
           "client" => %{
@@ -73,7 +73,7 @@ defmodule Teiserver.Logging.Tasks.PersistServerDayTaskTest do
       },
       # Another segment
       %{
-        "timestamp" => Timex.to_datetime({{2021, 1, 1}, {10, 23, 0}}, :local),
+        "timestamp" => DateTime.new!(~D[2021-01-01], ~T[10:23:00], "Etc/UTC"),
         "data" => %{
           "battle" => %{"in_progress" => 4, "lobby" => 4, "total" => 8},
           "client" => %{

@@ -14,7 +14,7 @@ defmodule Teiserver.Config.UserConfigTypes.ProfileConfigs do
     end
   end
 
-  @impl true
+  @impl Supervisor
   def init(:ok) do
     children = [
       {ConCache, [name: :config_user_type_store, ttl_check_interval: false]}
@@ -24,7 +24,17 @@ defmodule Teiserver.Config.UserConfigTypes.ProfileConfigs do
   end
 
   @spec create() :: :ok
-  def create() do
+  def create do
+    add_user_config_type(%{
+      key: "general.Command palette",
+      section: "Interface",
+      type: "boolean",
+      visible: true,
+      permissions: [],
+      default: true,
+      description: "Enable the command palette, accessed by hitting Ctrl + k."
+    })
+
     add_user_config_type(%{
       key: "general.Colour scheme",
       section: "Interface",
@@ -41,7 +51,7 @@ defmodule Teiserver.Config.UserConfigTypes.ProfileConfigs do
       section: "General",
       type: "integer",
       visible: false,
-      permissions: ["admin.dev.developer"],
+      permissions: ["Server"],
       description: "Page rate limit per minute",
       opts: [],
       default: nil
@@ -52,7 +62,7 @@ defmodule Teiserver.Config.UserConfigTypes.ProfileConfigs do
       section: "General",
       type: "string",
       visible: false,
-      permissions: ["admin.dev.developer"],
+      permissions: ["Server"],
       description:
         "Last recorded screen size of the user, used for sizing certain windows accordingly",
       opts: [],
@@ -64,7 +74,7 @@ defmodule Teiserver.Config.UserConfigTypes.ProfileConfigs do
       section: "General",
       type: "boolean",
       visible: false,
-      permissions: ["admin.dev.developer"],
+      permissions: ["Server"],
       description:
         "Changes the default behaviour of showing or hiding advanced options on the forms supporting them.",
       opts: [],

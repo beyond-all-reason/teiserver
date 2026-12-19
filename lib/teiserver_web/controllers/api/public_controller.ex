@@ -1,7 +1,8 @@
 defmodule TeiserverWeb.API.PublicController do
-  use TeiserverWeb, :controller
   alias Teiserver.Account
   alias Teiserver.Game.MatchRatingLib
+  alias Teiserver.Helper.DateHelper
+  use TeiserverWeb, :controller
 
   @rating_types [
     "Small Team",
@@ -19,9 +20,9 @@ defmodule TeiserverWeb.API.PublicController do
         cond do
           season == active_season ->
             activity_time =
-              Timex.today()
-              |> Timex.shift(days: -35)
-              |> Timex.to_datetime()
+              Date.utc_today()
+              |> Date.add(-35)
+              |> DateHelper.to_datetime()
 
             ratings = leaderboard_ratings(season, activity_time)
 
@@ -29,7 +30,7 @@ defmodule TeiserverWeb.API.PublicController do
             |> put_status(200)
             |> json(ratings)
 
-          season < active_season ->
+          season > 0 and season < active_season ->
             # 35 days before last match of the season for older seasons
             activity_time =
               Account.list_ratings(
@@ -41,9 +42,7 @@ defmodule TeiserverWeb.API.PublicController do
               )
               |> List.first()
               |> Map.get(:last_updated)
-              |> Timex.to_datetime()
-              |> Timex.shift(days: -35)
-              |> Timex.to_datetime()
+              |> DateTime.shift(day: -35)
 
             ratings = leaderboard_ratings(season, activity_time)
 
@@ -57,7 +56,7 @@ defmodule TeiserverWeb.API.PublicController do
             |> json(%{error: "Invalid season parameter"})
         end
 
-      _ ->
+      _invalid ->
         conn
         |> put_status(400)
         |> json(%{error: "Invalid season parameter"})
@@ -83,13 +82,13 @@ defmodule TeiserverWeb.API.PublicController do
   end
 
   defp leaderboard_ratings(season, activity_time) do
-    rating_type_lookup = Teiserver.Game.MatchRatingLib.rating_type_name_lookup()
+    rating_type_lookup = MatchRatingLib.rating_type_name_lookup()
 
     @rating_types
     |> Enum.map(fn rating_type ->
       {rating_type, rating_type_lookup[rating_type]}
     end)
-    |> Enum.filter(fn {_, type_id} -> not is_nil(type_id) end)
+    |> Enum.filter(fn {_rating_type, type_id} -> not is_nil(type_id) end)
     |> Enum.map(fn {rating_type, type_id} ->
       players =
         Account.list_ratings(

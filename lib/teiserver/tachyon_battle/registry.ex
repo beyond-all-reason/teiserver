@@ -4,27 +4,27 @@ defmodule Teiserver.TachyonBattle.Registry do
   """
   alias Teiserver.TachyonBattle.Types, as: T
 
-  def child_spec(_) do
-    Supervisor.child_spec(Horde.Registry,
+  def child_spec(_arg) do
+    Supervisor.child_spec(Registry,
       id: __MODULE__,
       start: {__MODULE__, :start_link, []}
     )
   end
 
-  def start_link() do
-    Horde.Registry.start_link(keys: :unique, name: __MODULE__)
+  def start_link do
+    Registry.start_link(keys: :unique, name: __MODULE__)
   end
 
   @spec via_tuple(T.id()) :: GenServer.name()
   def via_tuple(battle_id) do
-    {:via, Horde.Registry, {__MODULE__, battle_id}}
+    {:via, Registry, {__MODULE__, battle_id}}
   end
 
   @spec lookup(T.id()) :: pid() | nil
   def lookup(battle_id) do
-    case Horde.Registry.lookup(__MODULE__, battle_id) do
-      [{pid, _}] -> pid
-      _ -> nil
+    case Registry.lookup(__MODULE__, battle_id) do
+      [{pid, _value}] -> pid
+      _other -> nil
     end
   end
 end

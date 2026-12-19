@@ -8,7 +8,8 @@ config :teiserver, Teiserver,
   site_suffix: "",
   site_description: "",
   site_icon: "fa-solid fa-robot",
-  credit: "Teifion Jordan"
+  credit: "Beyond All Reason",
+  hailstorm: false
 
 # Default configs
 config :teiserver, Teiserver.Config,
@@ -24,6 +25,7 @@ config :teiserver,
 
 # Configures the endpoint
 config :teiserver, TeiserverWeb.Endpoint,
+  adapter: Bandit.PhoenixAdapter,
   # This is overriden in your secret config, it's here only to allow things to run easily
   secret_key_base: "6FN12Jv4ZITAK1fq7ehD0MTRvbLsXYWj+wLY3ifkzzlcUIcpUJK7aG/ptrJSemAy",
   live_view: [signing_salt: "wZVVigZo"],
@@ -34,63 +36,41 @@ config :teiserver, TeiserverWeb.Endpoint,
   pubsub_server: Teiserver.PubSub,
   debug_errors: Config.config_env() == :dev,
   code_reloader: Config.config_env() == :dev,
-  check_origin: Config.config_env() == :prod,
   version: Mix.Project.config()[:version],
   https: [
-    versions: [:"tlsv1.2"],
     port: 8888,
-    otp_app: :teiserver,
-    ciphers: [
-      ~c"ECDHE-ECDSA-AES256-GCM-SHA384",
-      ~c"ECDHE-RSA-AES256-GCM-SHA384",
-      ~c"ECDHE-ECDSA-AES256-SHA384",
-      ~c"ECDHE-RSA-AES256-SHA384",
-      ~c"ECDHE-ECDSA-DES-CBC3-SHA",
-      ~c"ECDH-ECDSA-AES256-GCM-SHA384",
-      ~c"ECDH-RSA-AES256-GCM-SHA384",
-      ~c"ECDH-ECDSA-AES256-SHA384",
-      ~c"ECDH-RSA-AES256-SHA384",
-      ~c"DHE-DSS-AES256-GCM-SHA384",
-      ~c"DHE-DSS-AES256-SHA256",
-      ~c"AES256-GCM-SHA384",
-      ~c"AES256-SHA256",
-      ~c"ECDHE-ECDSA-AES128-GCM-SHA256",
-      ~c"ECDHE-RSA-AES128-GCM-SHA256",
-      ~c"ECDHE-ECDSA-AES128-SHA256",
-      ~c"ECDHE-RSA-AES128-SHA256",
-      ~c"ECDH-ECDSA-AES128-GCM-SHA256",
-      ~c"ECDH-RSA-AES128-GCM-SHA256",
-      ~c"ECDH-ECDSA-AES128-SHA256",
-      ~c"ECDH-RSA-AES128-SHA256",
-      ~c"DHE-DSS-AES128-GCM-SHA256",
-      ~c"DHE-DSS-AES128-SHA256",
-      ~c"AES128-GCM-SHA256",
-      ~c"AES128-SHA256",
-      ~c"ECDHE-ECDSA-AES256-SHA",
-      ~c"ECDHE-RSA-AES256-SHA",
-      ~c"DHE-DSS-AES256-SHA",
-      ~c"ECDH-ECDSA-AES256-SHA",
-      ~c"ECDH-RSA-AES256-SHA",
-      ~c"AES256-SHA",
-      ~c"ECDHE-ECDSA-AES128-SHA",
-      ~c"ECDHE-RSA-AES128-SHA",
-      ~c"DHE-DSS-AES128-SHA",
-      ~c"ECDH-ECDSA-AES128-SHA",
-      ~c"ECDH-RSA-AES128-SHA",
-      ~c"AES128-SHA"
-    ],
-    secure_renegotiate: true,
-    reuse_sessions: true,
-    honor_cipher_order: true
+    otp_app: :teiserver
   ]
 
 config :esbuild,
-  version: "0.14.41",
-  default: [
+  version: "0.25.4",
+  teiserver: [
     args:
-      ~w(js/app.js --bundle --target=es2016 --outdir=../priv/static/assets --external:/fonts/* --external:/images/*),
+      ~w(js/app.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
     cd: Path.expand("../assets", __DIR__),
-    env: %{"NODE_PATH" => Path.expand("../deps", __DIR__)}
+    env: %{"NODE_PATH" => [Path.expand("../deps", __DIR__), Mix.Project.build_path()]}
+  ]
+
+# Configure tailwind (the version is required)
+config :tailwind,
+  version: "4.1.12",
+  teiserver: [
+    args: ~w(
+      --input=assets/css/app.css
+      --output=priv/static/assets/app.css
+    ),
+    cd: Path.expand("..", __DIR__)
+  ]
+
+config :dart_sass,
+  version: "1.61.0",
+  light: [
+    args: ~w(scss/light.scss ../priv/static/assets/light_bs.css),
+    cd: Path.expand("../assets", __DIR__)
+  ],
+  dark: [
+    args: ~w(scss/dark.scss ../priv/static/assets/dark_bs.css),
+    cd: Path.expand("../assets", __DIR__)
   ]
 
 config :teiserver, Teiserver.SpringTcpServer,
@@ -153,14 +133,23 @@ config :teiserver, Teiserver,
     battle_match_unrated: 365,
     account_unverified: 14,
     lobby_chat: 90,
+    party_chat: 90,
+    battle_chat: 90,
     room_chat: 90,
-    battle_minimum_seconds: 120
-  }
+    direct_messages: 365,
+    battle_minimum_seconds: 120,
+    linked_audit_logs: 365,
+    unlinked_audit_logs: 365,
+    unverified_users: 14,
+    previous_emails: 14,
+    lobby_logs: 90
+  },
+  require_mfa_for_privileged_roles: true
 
-# config :grpc,
-#   start_server: true
-
-config :logger, :default_handler, false
+config :nostrum,
+  youtubedl: false,
+  streamlink: false,
+  ffmpeg: false
 
 metadata = [:request_id, :user_id, :pid, :actor_type, :actor_id]
 
@@ -221,6 +210,10 @@ config :teiserver, Oban,
        # Every hour
        {"0 * * * *", Teiserver.Admin.HourlyCleanupTask},
 
+       # Every day at 6am
+       {"0 6 * * *", Teiserver.Account.DataExpiryTask},
+       {"0 6 * * *", Teiserver.Account.GDPRPseudoAnonymiseTask},
+
        # Every day at 8am
        {"0 8 * * *", Teiserver.Admin.DailyCleanupTask},
 
@@ -228,7 +221,8 @@ config :teiserver, Oban,
        {"0 9 * * *", Teiserver.Logging.AggregateViewLogsTask},
 
        # 1:07 am
-       {"7 1 * * *", Teiserver.Account.Tasks.DailyCleanupTask},
+       {"7 1 * * *", Teiserver.Account.DeleteUnverifiedUsersTask},
+       {"7 1 * * *", Teiserver.Moderation.DeleteExpiredAARTask},
        {"22 1 * * *", Teiserver.Telemetry.EventCleanupTask},
        {"7 1 * * *", Teiserver.OAuth.Tasks.Cleanup},
 
@@ -253,19 +247,14 @@ config :teiserver, Oban,
        {"8 9 * * *", Teiserver.Telemetry.InfologCleanupTask},
        {"9 9 * * *", Teiserver.Logging.Tasks.PersistUserActivityDayTask},
 
-       # 9:43
-       {"43 9 * * *", Teiserver.Game.AchievementCleanupTask},
-
        # 0302 and 1202 every day, gives time for multiple telemetry day tasks to run if needed
        {"2 3 * * *", Teiserver.Account.RecalculateUserDailyStatTask},
        {"2 12 * * *", Teiserver.Account.RecalculateUserDailyStatTask}
      ]}
   ],
-  queues: [logging: 1, cleanup: 1, teiserver: 10]
+  queues: [logging: 1, cleanup: 1, processing: 5, teiserver: 10]
 
 config :teiserver, :time_zone_database, Tzdata.TimeZoneDatabase
-
-config :xema, loader: Teiserver.Tachyon.SchemaLoader
 
 config :peep, :bucket_calculator, Teiserver.Monitoring.Buckets
 config :prom_ex, :storage_adapter, Teiserver.Monitoring.StripedPeep
@@ -277,6 +266,13 @@ config :teiserver, Teiserver.PromEx,
   grafana: :disabled,
   ets_flush_interval: 20_000,
   metrics_server: :disabled
+
+config :teiserver, Teiserver.IpCheck, client_module: Teiserver.IpCheck.Api
+
+config :teiserver, Teiserver.Steam,
+  api_key: nil,
+  app_id: nil,
+  identity: nil
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.

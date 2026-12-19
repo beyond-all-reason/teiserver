@@ -1,13 +1,17 @@
 defmodule Teiserver.Matchmaking do
-  alias Teiserver.Data.Types, as: T
+  @moduledoc false
+  alias Phoenix.PubSub
+  alias Teiserver.Account.User
   alias Teiserver.Matchmaking
   alias Teiserver.Matchmaking.Member
+  alias Teiserver.Matchmaking.QueueRegistry
+  alias Teiserver.Matchmaking.QueueServer
   alias Teiserver.Party
-  alias Phoenix.PubSub
   require Logger
 
   @type queue :: Matchmaking.QueueServer.queue()
   @type queue_id :: Matchmaking.QueueServer.id()
+  @type queue_ref :: {queue_id(), version :: String.t()}
   @type member :: Member.t()
   @type join_error :: Matchmaking.QueueServer.join_error()
   @type join_result :: Matchmaking.QueueServer.join_result()
@@ -17,24 +21,34 @@ defmodule Teiserver.Matchmaking do
   @type ready_data :: Matchmaking.PairingRoom.ready_data()
   @type stats :: Matchmaking.QueueServer.stats()
 
-  @spec lookup_queue(Matchmaking.QueueServer.id()) :: pid() | nil
+  @spec lookup_queue(QueueServer.id()) :: pid() | nil
   def lookup_queue(queue_id) do
-    Matchmaking.QueueRegistry.lookup(queue_id)
+    QueueRegistry.lookup(queue_id)
   end
 
   @doc """
   Return the list of currently available queues
   """
   @spec list_queues() :: [{queue_id(), queue()}]
-  def list_queues() do
-    Matchmaking.QueueRegistry.list()
+  def list_queues do
+    QueueRegistry.list()
+    |> Enum.reduce([], fn
+      {q_id, nil}, acc ->
+        case QueueServer.get_list_data(q_id) do
+          {:ok, data} -> [{q_id, data} | acc]
+          {:error, _invalid_queue} -> acc
+        end
+
+      {q_id, data}, acc ->
+        [{q_id, data} | acc]
+    end)
   end
 
   @doc """
   Return the list of queues with their stats and player counts
   """
   @spec list_queues_with_stats() :: [{queue_id(), map()}]
-  def list_queues_with_stats() do
+  def list_queues_with_stats do
     list_queues()
     |> Enum.map(fn {queue_id, queue} ->
       {:ok, stats} = get_stats(queue_id)
@@ -49,22 +63,22 @@ defmodule Teiserver.Matchmaking do
   @doc """
   Request the player to join the specified queue.
   """
-  @spec join_queue(queue_id(), version :: String.t(), T.userid(), Party.id() | nil) ::
+  @spec join_queue(queue_id(), version :: String.t(), User.id(), Party.id() | nil) ::
           join_result()
   def join_queue(queue_id, version, member, party_id \\ nil) do
-    Matchmaking.QueueServer.join_queue(queue_id, version, member, party_id)
+    QueueServer.join_queue(queue_id, version, member, party_id)
   end
 
-  @spec party_join_queue(queue_id(), version :: String.t(), Party.id(), [%{id: T.userid()}]) ::
+  @spec party_join_queue(queue_id(), version :: String.t(), Party.id(), [%{id: User.id()}]) ::
           {:ok, queue_pid :: pid()} | {:error, reason :: term()}
   defdelegate party_join_queue(queue_id, version, party_id, players), to: Matchmaking.QueueServer
 
-  @spec leave_queue(queue_id(), T.userid()) :: leave_result()
+  @spec leave_queue(queue_id(), User.id()) :: leave_result()
   def leave_queue(queue_id, user_id) do
-    Matchmaking.QueueServer.leave_queue(queue_id, user_id)
+    QueueServer.leave_queue(queue_id, user_id)
   end
 
-  @spec cancel(pid(), T.userid()) :: :ok
+  @spec cancel(pid(), User.id()) :: :ok
   defdelegate cancel(room_pid, user_id), to: Matchmaking.PairingRoom
 
   @doc """
@@ -79,6 +93,8 @@ defmodule Teiserver.Matchmaking do
   @spec get_stats(queue_id :: String.t()) :: {:ok, stats()} | {:error, :not_found}
   defdelegate get_stats(queue_id), to: Matchmaking.QueueServer
 
+  defdelegate setup_site_configs(), to: Matchmaking.Config
+
   @doc """
   Subscribe to matchmaking queue updates.
   The subscription will receive messages with the following structure:
@@ -91,7 +107,7 @@ defmodule Teiserver.Matchmaking do
   Where stats includes player_count, total_joined, total_left, total_matched, and total_wait_time_s.
   """
   @spec subscribe_to_queue_updates() :: :ok
-  def subscribe_to_queue_updates() do
+  def subscribe_to_queue_updates do
     PubSub.subscribe(Teiserver.PubSub, "matchmaking_queues")
   end
 
@@ -112,19 +128,15 @@ defmodule Teiserver.Matchmaking do
     )
   end
 
+  @spec refresh_assets(queue_id()) :: :ok
+  defdelegate refresh_assets(queue_id), to: QueueServer
+
   @doc """
-  Kill and restart all matchmaking queues. This can be used to reset the
-  matchmaking state, for example when a new asset (game/engine) is set
-  It is a bit brutal but simple
+  refresh assets for all mm queues
   """
-  def restart_queues() do
-    Logger.info("Restarting all matchmaking queues")
-
-    :ok =
-      Supervisor.terminate_child(Matchmaking.System, Matchmaking.QueueSupervisor)
-
-    {:ok, _pid} =
-      Supervisor.restart_child(Matchmaking.System, Matchmaking.QueueSupervisor)
+  def refresh_all_assets do
+    list_queues()
+    |> Enum.each(fn {q_id, _data} -> refresh_assets(q_id) end)
 
     :ok
   end

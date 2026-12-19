@@ -1,24 +1,27 @@
 defmodule TeiserverWeb.Admin.OAuthApplicationController do
+  alias Ecto.Changeset
+  alias Plug.Conn
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.OAuth
+  alias Teiserver.OAuth.Application
+  alias Teiserver.OAuth.ApplicationQueries
+
   use TeiserverWeb, :controller
 
-  alias Teiserver.OAuth.{Application, ApplicationQueries}
-  alias Teiserver.{OAuth, Account}
-
   plug Bodyguard.Plug.Authorize,
-    # The policy should be Admin or something fairly high. But while we're
-    # developping the new lobby, it's easier if this is allowed for any
-    # contributors
-    policy: Teiserver.Staff,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
+    policy: Teiserver.Staff.Admin,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Auth, :current_user}
 
-  plug :add_breadcrumb, name: "Admin", url: "/teiserver/admin"
+  plug :add_breadcrumb, name: "Admin", url: "/admin"
   plug :add_breadcrumb, name: "OAuth Applications", url: "/teiserver/admin/oauth_application"
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def index(conn, _params) do
     applications = ApplicationQueries.list_applications()
-    stats = ApplicationQueries.get_stats(Enum.map(applications, fn app -> app.id end))
+    stats = applications |> Enum.map(fn app -> app.id end) |> ApplicationQueries.get_stats()
 
     conn
     |> assign(:page_title, "BAR - oauth apps")
@@ -28,9 +31,10 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
   @spec new(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def new(conn, _params) do
     defaults = %{
+      confidential?: true,
       name: "Generic Lobby Client",
       uid: "generic_lobby",
-      scopes: Application.allowed_scopes(),
+      scopes: OAuth.allowed_scopes(),
       owner_email: Map.get(conn.assigns[:current_user], :email)
     }
 
@@ -49,6 +53,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
       {:ok, %Application{} = app} ->
         conn
         |> put_flash(:info, "Application created")
+        |> Conn.put_resp_cookie("client_secret", app.plain_text_secret, sign: true, max_age: 60)
         |> redirect(to: ~p"/teiserver/admin/oauth_application/#{app}")
 
       {:error, changeset} ->
@@ -66,7 +71,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
     end
   end
 
-  def create(conn, _),
+  def create(conn, _params),
     do:
       conn
       |> put_status(400)
@@ -77,18 +82,13 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
       )
 
   defp scopes_with_descriptions(enabled_scopes \\ []) do
-    Application.allowed_scopes()
-    |> Enum.map(fn s -> {s, Enum.member?(enabled_scopes, s), scope_description(s)} end)
+    OAuth.allowed_scopes()
+    |> Enum.map(fn s -> {s, Enum.member?(enabled_scopes, s), OAuth.scope_description(s)} end)
   end
-
-  defp scope_description("tachyon.lobby"), do: "for autohost"
-  defp scope_description("admin.map"), do: "for CI, to setup maps data in teiserver"
-  defp scope_description("admin.engine"), do: "for CI, to setup engine data in teiserver"
-  defp scope_description(_), do: nil
 
   @spec show(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def show(conn, assigns) do
-    case ApplicationQueries.get_application_by_id(Map.get(assigns, "id")) do
+    case assigns |> Map.get("id") |> ApplicationQueries.get_application_by_id() do
       %Application{} = app ->
         render_show(conn, app)
 
@@ -101,9 +101,9 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
 
   @spec edit(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def edit(conn, assigns) do
-    case ApplicationQueries.get_application_by_id(Map.get(assigns, "id")) do
+    case assigns |> Map.get("id") |> ApplicationQueries.get_application_by_id() do
       %Application{} = app ->
-        changeset = OAuth.change_application(Map.put(app, :owner_email, app.owner.email))
+        changeset = app |> Map.put(:owner_email, app.owner.email) |> OAuth.change_application()
 
         conn
         |> assign(:page_title, "BAR - edit oauth app #{app.name}")
@@ -122,7 +122,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
 
   @spec update(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def update(conn, assigns) do
-    case ApplicationQueries.get_application_by_id(Map.get(assigns, "id")) do
+    case assigns |> Map.get("id") |> ApplicationQueries.get_application_by_id() do
       %Application{} = app ->
         attrs = form_to_app(Map.get(assigns, "application", %{}), Map.get(assigns, "scopes", %{}))
 
@@ -153,7 +153,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
 
   @spec delete(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def delete(conn, assigns) do
-    case ApplicationQueries.get_application_by_id(Map.get(assigns, "id")) do
+    case assigns |> Map.get("id") |> ApplicationQueries.get_application_by_id() do
       %Application{} = app ->
         case OAuth.delete_application(app) do
           :ok ->
@@ -176,10 +176,13 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
 
   defp render_show(conn, app) do
     [stats] = ApplicationQueries.get_stats(app.id)
+    cookies = Conn.fetch_cookies(conn, signed: ["client_secret"]).cookies
+    client_secret = Map.get(cookies, "client_secret")
 
     conn
     |> assign(:page_title, "BAR - oauth app #{app.name}")
-    |> render("show.html", app: app, stats: stats)
+    |> Conn.delete_resp_cookie("client_secret", sign: true)
+    |> render("show.html", app: app, stats: stats, client_secret: client_secret)
   end
 
   # split the comma separated fields and map emails to users
@@ -187,7 +190,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
     user_id = Map.get(Account.get_user_by_email(app["owner_email"]) || %{}, :id)
 
     scopes =
-      Enum.filter(Application.allowed_scopes(), fn scope ->
+      Enum.filter(OAuth.allowed_scopes(), fn scope ->
         Map.get(raw_scopes, scope, "false") == "true"
       end)
 
@@ -199,7 +202,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
 
   defp fill_email_error(changeset) do
     if Map.has_key?(changeset.data, "owner_id") and is_nil(Map.get(changeset.data, "owner_id")) do
-      Ecto.Changeset.add_error(
+      Changeset.add_error(
         changeset,
         :owner_email,
         "No user found for email #{Map.get(changeset.data, "owner_email")}"
@@ -215,7 +218,7 @@ defmodule TeiserverWeb.Admin.OAuthApplicationController do
       %{^key => value} when is_binary(value) ->
         Map.put(m, key, String.split(value, ",", trim: true) |> Enum.map(&String.trim/1))
 
-      _ ->
+      _other ->
         m
     end
   end

@@ -15,15 +15,11 @@ defmodule Teiserver.Account.Code do
   end
 
   def changeset(code, attrs \\ %{}) do
-    attrs =
-      attrs
-      |> parse_humantimes([:expires])
-
     code
     |> cast(attrs, ~w(value purpose metadata expires user_id)a)
     |> validate_required(~w(value purpose expires user_id)a)
   end
 
   @spec authorize(any, Plug.Conn.t(), atom) :: boolean
-  def authorize(_, conn, _), do: allow?(conn, "admin.dev")
+  def authorize(_action, conn, _data), do: allow?(conn, "admin.dev")
 end

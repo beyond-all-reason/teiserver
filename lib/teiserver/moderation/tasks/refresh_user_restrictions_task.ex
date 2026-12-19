@@ -2,27 +2,32 @@ defmodule Teiserver.Moderation.RefreshUserRestrictionsTask do
   @moduledoc """
   Refreshes the restrictions applied to a user based on the outstanding actions.
   """
-  use Oban.Worker, queue: :teiserver
-  require Logger
-  alias Teiserver.Data.Types, as: T
 
-  alias Teiserver.{Account, Coordinator, Moderation}
+  alias Teiserver.Account
+  alias Teiserver.Account.User
+  alias Teiserver.Client
+  alias Teiserver.Coordinator
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Moderation
+
+  use Oban.Worker, queue: :teiserver
+
+  require Logger
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
   def perform(_job) do
     if Teiserver.cache_get(:application_metadata_cache, "teiserver_full_startup_completed") ==
          true do
-      now_as_string = Timex.now() |> Jason.encode!() |> Jason.decode!()
-
       # Find all users who are muted or banned
       # we have these anti-nil things to handle if the job
       # runs just after startup the users may not be in the cache
       Account.list_users(
         search: [
-          data_less_than: {"restricted_until", now_as_string}
+          restricted_until_before: DateTime.utc_now()
         ],
-        select: [:id]
+        select: [:id],
+        limit: :infinity
       )
       |> Enum.each(fn %{id: userid} ->
         refresh_user(userid)
@@ -32,7 +37,7 @@ defmodule Teiserver.Moderation.RefreshUserRestrictionsTask do
     :ok
   end
 
-  @spec refresh_user(T.userid()) :: :ok
+  @spec refresh_user(User.id()) :: :ok
   def refresh_user(user_id) do
     actions =
       Moderation.list_actions(
@@ -44,10 +49,12 @@ defmodule Teiserver.Moderation.RefreshUserRestrictionsTask do
         limit: :infinity
       )
 
+    user = Account.get_user(user_id)
+
     if Enum.empty?(actions) do
       Logger.info("Lifted remaining restrictions for user##{user_id}")
 
-      Account.update_cache_user(user_id, %{
+      Account.script_update_user(user, %{
         restrictions: [],
         restricted_until: nil
       })
@@ -67,12 +74,12 @@ defmodule Teiserver.Moderation.RefreshUserRestrictionsTask do
             dt1
 
           dt1, dt2 ->
-            if Timex.compare(dt1, dt2) == -1, do: dt1, else: dt2
+            if DateHelper.compare(dt1, dt2) == :lt, do: dt1, else: dt2
         end)
 
       expires_as_string = new_restricted_until |> Jason.encode!() |> Jason.decode!()
 
-      Account.update_cache_user(user_id, %{
+      Account.script_update_user(user, %{
         restrictions: new_restrictions,
         restricted_until: expires_as_string
       })
@@ -87,11 +94,12 @@ defmodule Teiserver.Moderation.RefreshUserRestrictionsTask do
         update_client_with_restrictions(client, new_restrictions)
       end
     end
+
+    Account.recache_user(user_id)
+    :ok
   end
 
   defp update_client_with_restrictions(client, new_restrictions) do
-    Account.recache_user(client.userid)
-
     if Enum.member?(new_restrictions, "All chat") or Enum.member?(new_restrictions, "Battle chat") do
       Coordinator.send_to_host(client.lobby_id, "!mute #{client.name}")
     end
@@ -99,7 +107,7 @@ defmodule Teiserver.Moderation.RefreshUserRestrictionsTask do
     cond do
       Enum.member?(new_restrictions, "Login") ->
         Coordinator.send_to_host(client.lobby_id, "!gkick #{client.name}")
-        Teiserver.Client.disconnect(client.userid, "Banned")
+        Client.disconnect(client.userid, "Banned")
 
       Enum.member?(new_restrictions, "All lobbies") ->
         Coordinator.send_to_host(client.lobby_id, "!bkick #{client.name}")

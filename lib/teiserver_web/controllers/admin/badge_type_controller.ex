@@ -1,21 +1,21 @@
 defmodule TeiserverWeb.Admin.BadgeTypeController do
-  use TeiserverWeb, :controller
-
   alias Teiserver.Account
   alias Teiserver.Account.BadgeType
   alias Teiserver.Account.BadgeTypeLib
   alias Teiserver.Helper.StylingHelper
 
+  use TeiserverWeb, :controller
+
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Account.BadgeType,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(AssignPlug,
     site_menu_active: "admin"
   )
 
-  plug :add_breadcrumb, name: "Account", url: "/teiserver"
   plug :add_breadcrumb, name: "BadgeTypes", url: "/teiserver/badge_types"
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
@@ -70,7 +70,7 @@ defmodule TeiserverWeb.Admin.BadgeTypeController do
       {:ok, _badge_type} ->
         conn
         |> put_flash(:info, "Badge Type created successfully.")
-        |> redirect(to: Routes.ts_admin_badge_type_path(conn, :index))
+        |> redirect(to: ~p"/teiserver/admin/badge_types")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         conn
@@ -100,7 +100,7 @@ defmodule TeiserverWeb.Admin.BadgeTypeController do
       {:ok, _badge_type} ->
         conn
         |> put_flash(:info, "Badge Type updated successfully.")
-        |> redirect(to: Routes.ts_admin_badge_type_path(conn, :index))
+        |> redirect(to: ~p"/teiserver/admin/badge_types")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         conn
@@ -122,6 +122,6 @@ defmodule TeiserverWeb.Admin.BadgeTypeController do
 
     conn
     |> put_flash(:info, "Badge Type deleted successfully.")
-    |> redirect(to: Routes.ts_admin_badge_type_path(conn, :index))
+    |> redirect(to: ~p"/teiserver/admin/badge_types")
   end
 end

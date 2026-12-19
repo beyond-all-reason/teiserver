@@ -1,15 +1,19 @@
 defmodule Teiserver.Account.OpenSkillReport do
+  @moduledoc false
+  alias Ecto.Adapters.SQL
+  alias Teiserver.Game.MatchRatingLib
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Repo
+
   require Logger
 
-  alias Teiserver.Game.MatchRatingLib
-  alias Teiserver.Repo
   import Teiserver.Helper.NumberHelper, only: [int_parse: 1]
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-solid fa-chart-line"
+  def icon, do: "fa-solid fa-chart-line"
 
   @spec permissions() :: String.t()
-  def permissions(), do: "Admin"
+  def permissions, do: "Moderator"
 
   @spec run(Plug.Conn.t(), map()) :: {nil, map()}
   def run(_conn, params) do
@@ -17,10 +21,17 @@ defmodule Teiserver.Account.OpenSkillReport do
 
     last_active =
       case params["last_active"] do
-        "Forever" -> Timex.today() |> Timex.shift(years: -1000) |> Timex.to_datetime()
-        "7 days" -> Timex.today() |> Timex.shift(days: -7) |> Timex.to_datetime()
-        "31 days" -> Timex.today() |> Timex.shift(days: -31) |> Timex.to_datetime()
-        "180 days" -> Timex.today() |> Timex.shift(days: -180) |> Timex.to_datetime()
+        "Forever" ->
+          Date.utc_today() |> Date.shift(year: -1000) |> DateHelper.to_datetime()
+
+        "7 days" ->
+          Date.utc_today() |> Date.add(-7) |> DateHelper.to_datetime()
+
+        "31 days" ->
+          Date.utc_today() |> Date.add(-31) |> DateHelper.to_datetime()
+
+        "180 days" ->
+          Date.utc_today() |> Date.add(-180) |> DateHelper.to_datetime()
       end
 
     uncertainty = params["uncertainty"] |> int_parse()
@@ -57,7 +68,7 @@ defmodule Teiserver.Account.OpenSkillReport do
       #{metric_column_name}_rounded
     """
 
-    case Ecto.Adapters.SQL.query(Repo, query, [rating_type_id, last_active, uncertainty]) do
+    case SQL.query(Repo, query, [rating_type_id, last_active, uncertainty]) do
       {:ok, results} ->
         [results.columns | results.rows]
 

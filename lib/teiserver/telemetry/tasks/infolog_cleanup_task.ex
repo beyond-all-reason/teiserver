@@ -1,22 +1,24 @@
 defmodule Teiserver.Telemetry.InfologCleanupTask do
   @moduledoc false
-  use Oban.Worker, queue: :cleanup
 
+  alias Ecto.Adapters.SQL
   alias Teiserver.Repo
+
+  use Oban.Worker, queue: :cleanup
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
-  def perform(_) do
+  def perform(_job) do
     days = Application.get_env(:teiserver, Teiserver)[:retention][:telemetry_infolog]
 
-    before_timestamp = Timex.shift(Timex.now(), days: -days)
+    before_timestamp = DateTime.shift(DateTime.utc_now(), day: -days)
 
     query = """
           DELETE FROM telemetry_infologs
           WHERE timestamp < $1
     """
 
-    Ecto.Adapters.SQL.query!(Repo, query, [before_timestamp])
+    SQL.query!(Repo, query, [before_timestamp])
 
     :ok
   end

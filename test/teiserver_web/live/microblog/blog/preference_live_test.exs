@@ -1,13 +1,16 @@
 defmodule TeiserverWeb.Microblog.Blog.PreferenceLiveTest do
   @moduledoc false
+
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.Microblog
+  alias Teiserver.TeiserverTestLib
+
   use TeiserverWeb.ConnCase
 
   import Phoenix.LiveViewTest
   import Teiserver.MicroblogFixtures
-  alias Central.Helpers.GeneralTestLib
-  alias Teiserver.{Microblog, TeiserverTestLib}
 
-  defp auth_setup(_) do
+  defp auth_setup(_context) do
     GeneralTestLib.conn_setup()
     |> TeiserverTestLib.conn_setup()
   end
@@ -15,7 +18,7 @@ defmodule TeiserverWeb.Microblog.Blog.PreferenceLiveTest do
   test "microblog preferences requires authentication" do
     {:ok, kw} =
       GeneralTestLib.conn_setup([], [:no_login])
-      |> Teiserver.TeiserverTestLib.conn_setup()
+      |> TeiserverTestLib.conn_setup()
 
     {:ok, conn} = Keyword.fetch(kw, :conn)
 
@@ -44,7 +47,6 @@ defmodule TeiserverWeb.Microblog.Blog.PreferenceLiveTest do
       refute html =~ "disabled-reset-#{tag3.id}"
 
       user_preference = Microblog.get_user_preference(user.id)
-      assert user_preference != nil
       assert user_preference.tag_mode == "Block"
       assert user_preference.enabled_tags == []
       assert user_preference.disabled_tags == [tag1.id]

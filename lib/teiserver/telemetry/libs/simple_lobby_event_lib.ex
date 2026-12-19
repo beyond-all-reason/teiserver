@@ -1,19 +1,22 @@
 defmodule Teiserver.Telemetry.SimpleLobbyEventLib do
   @moduledoc false
-  use TeiserverWeb, :library_newform
-  alias Teiserver.Telemetry
-  alias Teiserver.Telemetry.{SimpleLobbyEvent, SimpleLobbyEventQueries}
+
   alias Phoenix.PubSub
+  alias Teiserver.Account.User
+  alias Teiserver.Telemetry
+  alias Teiserver.Telemetry.SimpleLobbyEvent
+  alias Teiserver.Telemetry.SimpleLobbyEventQueries
+  use TeiserverWeb, :library_newform
 
   @broadcast_event_types ~w()
 
   @spec colour :: atom
-  def colour(), do: :info2
+  def colour, do: :info2
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-user-group"
+  def icon, do: "fa-user-group"
 
-  @spec log_simple_lobby_event(T.userid(), T.match_id(), String.t()) ::
+  @spec log_simple_lobby_event(User.id(), T.match_id(), String.t()) ::
           {:error, Ecto.Changeset} | {:ok, SimpleLobbyEvent}
   def log_simple_lobby_event(userid, match_id, event_type_name) do
     event_type_id = Telemetry.get_or_add_simple_lobby_event_type(event_type_name)
@@ -23,7 +26,7 @@ defmodule Teiserver.Telemetry.SimpleLobbyEventLib do
         user_id: userid,
         event_type_id: event_type_id,
         match_id: match_id,
-        timestamp: Timex.now()
+        timestamp: DateTime.utc_now()
       })
 
     case result do
@@ -43,7 +46,7 @@ defmodule Teiserver.Telemetry.SimpleLobbyEventLib do
 
         result
 
-      _ ->
+      _error ->
         result
     end
   end

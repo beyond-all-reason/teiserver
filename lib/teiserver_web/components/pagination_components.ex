@@ -4,24 +4,26 @@ defmodule TeiserverWeb.PaginationComponents do
   """
   use Phoenix.Component
 
+  import Teiserver.Helper.StringHelper, only: [format_number: 1]
+
   @doc """
   Renders a pagination component with page numbers, navigation, and search parameter preservation.
 
   ## Examples
-      
+
       # Basic pagination
       <.pagination
         page={@page}
         total_pages={@total_pages}
-        base_url="/admin/users"
+        base_url={~p"/admin/users"}
         class="mt-3"
       />
-      
+
       # Full pagination with search parameter preservation (Controller)
       <.pagination
         page={@page}
         total_pages={@total_pages}
-        base_url="/admin/users"
+        base_url={~p"/admin/users"}
         limit={@limit}
         total_count={@total_count}
         current_count={@current_count}
@@ -30,12 +32,12 @@ defmodule TeiserverWeb.PaginationComponents do
         show_go_to={@total_pages > 5}
         class="mt-3"
       />
-      
+
       # Full pagination with search parameter preservation (LiveView)
       <.pagination
         page={@page}
         total_pages={@total_pages}
-        base_url="/moderation/overwatch"
+        base_url={~p"/moderation/overwatch"}
         limit={@limit}
         total_count={@total_count}
         current_count={@current_count}
@@ -44,9 +46,9 @@ defmodule TeiserverWeb.PaginationComponents do
         show_go_to={@total_pages > 5}
         class="mt-3"
       />
-      
+
   ## Options
-      
+
   * `:page` - Current page number (0-based)
   * `:total_pages` - Total number of pages (required for page number display)
   * `:base_url` - Base URL for pagination links
@@ -76,7 +78,7 @@ defmodule TeiserverWeb.PaginationComponents do
       current_params={@conn.params}
       include_params={["search", "limit", "name", "order"]}
 
-  ### LiveViews  
+  ### LiveViews
   Use `current_params={@filters}` to preserve LiveView filter state:
 
       current_params={@filters}
@@ -140,7 +142,7 @@ defmodule TeiserverWeb.PaginationComponents do
                         class="dropdown-item"
                         href={
                           build_pagination_url(@base_url, @current_params, @include_params, %{
-                            "page" => "1",
+                            "page" => "0",
                             "limit" => "10"
                           })
                         }
@@ -153,7 +155,7 @@ defmodule TeiserverWeb.PaginationComponents do
                         class="dropdown-item"
                         href={
                           build_pagination_url(@base_url, @current_params, @include_params, %{
-                            "page" => "1",
+                            "page" => "0",
                             "limit" => "25"
                           })
                         }
@@ -166,7 +168,7 @@ defmodule TeiserverWeb.PaginationComponents do
                         class="dropdown-item"
                         href={
                           build_pagination_url(@base_url, @current_params, @include_params, %{
-                            "page" => "1",
+                            "page" => "0",
                             "limit" => "50"
                           })
                         }
@@ -179,7 +181,7 @@ defmodule TeiserverWeb.PaginationComponents do
                         class="dropdown-item"
                         href={
                           build_pagination_url(@base_url, @current_params, @include_params, %{
-                            "page" => "1",
+                            "page" => "0",
                             "limit" => "100"
                           })
                         }
@@ -192,7 +194,7 @@ defmodule TeiserverWeb.PaginationComponents do
                         class="dropdown-item"
                         href={
                           build_pagination_url(@base_url, @current_params, @include_params, %{
-                            "page" => "1",
+                            "page" => "0",
                             "limit" => "500"
                           })
                         }
@@ -243,7 +245,7 @@ defmodule TeiserverWeb.PaginationComponents do
                           @base_url,
                           @current_params,
                           @include_params,
-                          %{"page" => @page + 1},
+                          %{"page" => @page - 1},
                           []
                         )
                       }
@@ -265,10 +267,11 @@ defmodule TeiserverWeb.PaginationComponents do
                       <span class="page-link">…</span>
                     </li>
                   <% else %>
+                    <% page_number = page_num + 1 %>
                     <li class={"page-item #{if page_num == @page, do: "active"}"}>
                       <%= if page_num == @page do %>
                         <span class="page-link">
-                          {page_num + 1}
+                          {page_number}
                           <span class="visually-hidden">(current)</span>
                         </span>
                       <% else %>
@@ -278,13 +281,13 @@ defmodule TeiserverWeb.PaginationComponents do
                               @base_url,
                               @current_params,
                               @include_params,
-                              %{"page" => page_num + 1},
+                              %{"page" => page_num},
                               []
                             )
                           }
                           class="page-link"
                         >
-                          {page_num + 1}
+                          {page_number}
                         </.link>
                       <% end %>
                     </li>
@@ -300,7 +303,7 @@ defmodule TeiserverWeb.PaginationComponents do
                           @base_url,
                           @current_params,
                           @include_params,
-                          %{"page" => @page + 2},
+                          %{"page" => @page + 1},
                           []
                         )
                       }
@@ -346,11 +349,11 @@ defmodule TeiserverWeb.PaginationComponents do
 
       # Build URL with no overrides or exclusions
       build_pagination_url("/admin/users", params, ["limit", "kind"])
-      
+
       # Build URL for LiveView push_patch (preserving all search parameters)
-      build_pagination_url("/moderation/overwatch", filters, 
-        ["actioned-filter", "closed-filter", "kind-filter", "timeframe-filter", "target_id", "limit"], 
-        %{"page" => "1"})
+      build_pagination_url("/moderation/overwatch", filters,
+        ["actioned-filter", "closed-filter", "kind-filter", "timeframe-filter", "target_id", "limit"],
+        %{"page" => "0"})
 
   ## Behavior
 
@@ -360,7 +363,13 @@ defmodule TeiserverWeb.PaginationComponents do
   * **Empty Values**: Automatically filters out empty strings and nil values
   * **URL Encoding**: Properly encodes parameter values for safe URLs
   """
-  def build_pagination_url(base_url, params, include_params, overrides \\ %{}, exclusions \\ []) do
+  def build_pagination_url(
+        base_url,
+        params,
+        include_params,
+        overrides \\ %{},
+        exclusions \\ []
+      ) do
     # Use centralized parameter preparation with exclusions
     search_params = prepare_params(params, include_params, overrides, exclusions)
 
@@ -375,9 +384,17 @@ defmodule TeiserverWeb.PaginationComponents do
   # Helper function for building query strings consistently
   defp build_query_string(params) do
     params
-    # credo:disable-for-lines:2 Credo.Check.Refactor.MapJoin
-    |> Enum.map(fn {k, v} -> "#{k}=#{URI.encode_www_form(to_string(v))}" end)
-    |> Enum.join("&")
+    |> Enum.map_join("&", fn
+      # This first clause is for when we have a nested params set
+      {top_key, %{} = values} ->
+        values
+        |> Enum.map_join("&", fn
+          {k, v} -> "#{top_key}[#{k}]=#{URI.encode_www_form(to_string(v))}"
+        end)
+
+      {k, v} ->
+        "#{k}=#{URI.encode_www_form(to_string(v))}"
+    end)
   end
 
   # Centralized parameter preparation with overrides and exclusions
@@ -395,7 +412,7 @@ defmodule TeiserverWeb.PaginationComponents do
 
   # Helper function to build the page range for pagination
   # Returns a list like [0, 1, :ellipsis, 5, 6, 7] for smart pagination
-  defp build_page_range(_, 0, _), do: [0]
+  defp build_page_range(_current_page, 0, _max_pages), do: [0]
 
   defp build_page_range(_current_page, total_pages, max_pages) when total_pages <= max_pages do
     # If total pages is small, show all pages
@@ -422,5 +439,79 @@ defmodule TeiserverWeb.PaginationComponents do
           Enum.to_list((current_page - half)..(current_page + half)) ++
           [:ellipsis, total_pages - 1]
     end
+  end
+
+  @doc """
+  Renders a pagination component with page numbers, navigation, and search parameter preservation. The parent is responsible for managing state and query parameters, the tw_pagination component purely renders the controls and sends events to the parent liveview.
+
+  ## Example
+
+      <.tw_pagination
+        page={@page}
+        page_count={@page_count}
+
+        # Optionally
+        size="md"
+      />
+
+  """
+  attr :page, :integer, required: true, doc: "The current page you are on, we start with page 0"
+
+  attr :page_count, :integer,
+    required: true,
+    doc: "The number of pages available to the entire dataset"
+
+  attr :size, :string,
+    values: ["xs", "sm", "md", "lg", "xl"],
+    default: "md",
+    doc: "The size class used for the pagination buttons"
+
+  def tw_pagination(%{page_count: page_count} = assigns) when page_count <= 1 do
+    ~H"""
+    """
+  end
+
+  def tw_pagination(assigns) do
+    ~H"""
+    <div class="join">
+      <button
+        class={["paginate-first join-item btn btn-#{@size}", @page <= 0 && "btn-disabled"]}
+        phx-value-page="0"
+        phx-click="set-page"
+      >
+        <Fontawesome.icon icon="angles-left" style="regular" />
+      </button>
+      <button
+        class={["paginate-prev join-item btn btn-#{@size}", @page <= 0 && "btn-disabled"]}
+        phx-value-page={@page - 1}
+        phx-click="set-page"
+      >
+        <Fontawesome.icon icon="angle-left" style="regular" />
+      </button>
+      <button class={"join-item btn btn-#{@size}"}>
+        Page {@page + 1} of {format_number(@page_count)}
+      </button>
+      <button
+        class={[
+          "paginate-next join-item btn btn-#{@size}",
+          @page >= @page_count - 1 && "btn-disabled"
+        ]}
+        phx-value-page={@page + 1}
+        phx-click="set-page"
+      >
+        <Fontawesome.icon icon="angle-right" style="regular" />
+      </button>
+      <button
+        class={[
+          "paginate-last join-item btn btn-#{@size}",
+          @page >= @page_count - 1 && "btn-disabled"
+        ]}
+        phx-value-page={@page_count - 1}
+        phx-click="set-page"
+      >
+        <Fontawesome.icon icon="angles-right" style="regular" />
+      </button>
+    </div>
+    """
   end
 end

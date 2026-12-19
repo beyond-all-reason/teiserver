@@ -1,10 +1,14 @@
 defmodule Teiserver.Account.UserQueries do
   @moduledoc false
-  use TeiserverWeb, :queries
+  alias Ecto.Query
   alias Teiserver.Account.User
-  require Logger
+  alias Teiserver.Account.UserStat
 
-  @spec query_users(list) :: Ecto.Query.t()
+  use TeiserverWeb, :queries
+
+  @type t :: Query.t()
+
+  @spec query_users(list) :: t()
   def query_users(args) do
     query = from(users in User)
 
@@ -19,7 +23,7 @@ defmodule Teiserver.Account.UserQueries do
     |> offset_query(args[:offset])
   end
 
-  @spec count_users(list) :: Ecto.Query.t()
+  @spec count_users(list) :: t()
   def count_users(args) do
     query = from(users in User)
 
@@ -34,7 +38,7 @@ defmodule Teiserver.Account.UserQueries do
     # No limit or offset for counting
   end
 
-  @spec do_where(Ecto.Query.t(), list | map | nil) :: Ecto.Query.t()
+  @spec do_where(t(), list | map | nil) :: t()
   defp do_where(query, nil), do: query
 
   defp do_where(query, params) do
@@ -44,10 +48,10 @@ defmodule Teiserver.Account.UserQueries do
     end)
   end
 
-  @spec _where(Ecto.Query.t(), atom(), any()) :: Ecto.Query.t()
-  def _where(query, _, ""), do: query
-  def _where(query, _, nil), do: query
-  def _where(query, _, "Any"), do: query
+  @spec _where(t(), atom(), any()) :: t()
+  def _where(query, _key, ""), do: query
+  def _where(query, _key, nil), do: query
+  def _where(query, _key, "Any"), do: query
 
   def _where(query, :id, id) do
     from users in query,
@@ -108,46 +112,19 @@ defmodule Teiserver.Account.UserQueries do
       where: users.inserted_at < ^timestamp
   end
 
-  def _where(query, :data_equal, {field, value}) do
+  def _where(query, :restricted_until_before, timestamp) do
     from users in query,
-      where: fragment("? ->> ? = ?", users.data, ^field, ^value)
+      where: users.restricted_until < ^timestamp
   end
 
-  def _where(query, :data_greater_than, {field, value}) do
+  def _where(query, :restricted_until_after, timestamp) do
     from users in query,
-      where: fragment("? ->> ? > ?", users.data, ^field, ^value)
+      where: users.restricted_until > ^timestamp
   end
 
-  def _where(query, :data_less_than, {field, value}) do
+  def _where(query, :discord_id, discord_id) do
     from users in query,
-      where: fragment("? ->> ? < ?", users.data, ^field, ^value)
-  end
-
-  def _where(query, :data_not, {field, value}) do
-    from users in query,
-      where: fragment("? ->> ? != ?", users.data, ^field, ^value)
-  end
-
-  # https://www.postgresql.org/docs/current/functions-json.html - Unable to find a function for this :(
-  def _where(query, :data_contains, {field, value}) do
-    from users in query,
-      where: fragment("? ->> ? @> ?", users.data, ^field, ^value)
-  end
-
-  def _where(query, :data_not_contains, {field, value}) do
-    from users in query,
-      where: fragment("not ? ->> ? @> ?", users.data, ^field, ^value)
-  end
-
-  def _where(query, :data_contains_key, field) do
-    from users in query,
-      where: fragment("? @> ?", users.data, ^field)
-  end
-
-  # E.g. [data_contains_number: {"ignored", 9265}]
-  def _where(query, :data_contains_number, {field, value}) when is_number(value) do
-    from users in query,
-      where: fragment("(? ->> ?)::jsonb @> ?::jsonb", users.data, ^field, ^value)
+      where: users.discord_id == ^discord_id
   end
 
   def _where(query, :has_role, role_name) do
@@ -158,38 +135,6 @@ defmodule Teiserver.Account.UserQueries do
   def _where(query, :not_has_role, role_name) do
     from users in query,
       where: ^role_name not in users.roles
-  end
-
-  def _where(query, :bot, "Person") do
-    Logger.error("user.data['bot'] is being queried, this property is due to be depreciated")
-
-    from users in query,
-      where: fragment("? ->> ? = ?", users.data, "bot", "false")
-  end
-
-  def _where(query, :bot, "Robot") do
-    Logger.error("user.data['bot'] is being queried, this property is due to be depreciated")
-
-    from users in query,
-      where: fragment("? ->> ? = ?", users.data, "bot", "true")
-  end
-
-  def _where(query, :moderator, "User") do
-    Logger.error(
-      "user.data['moderator'] is being queried, this property is due to be depreciated"
-    )
-
-    from users in query,
-      where: fragment("? ->> ? = ?", users.data, "moderator", "false")
-  end
-
-  def _where(query, :moderator, "Moderator") do
-    Logger.error(
-      "user.data['moderator'] is being queried, this property is due to be depreciated"
-    )
-
-    from users in query,
-      where: fragment("? ->> ? = ?", users.data, "moderator", "true")
   end
 
   def _where(query, :smurf_of, userid) when is_integer(userid) do
@@ -210,175 +155,58 @@ defmodule Teiserver.Account.UserQueries do
       where: is_nil(users.smurf_of_id)
   end
 
-  def _where(query, :verified, "Verified"), do: _where(query, :verified, true)
-  def _where(query, :verified, "Unverified"), do: _where(query, :verified, false)
-
-  def _where(query, :verified, true) do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Verified\"")
-  end
-
-  def _where(query, :verified, false) do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Verified\"")
-  end
-
   def _where(query, :mod_action, "Banned") do
     from users in query,
-      where: fragment("? -> ? @> ?", users.data, "restrictions", "\"Login\"")
+      where: "Login" in users.restrictions
   end
 
   def _where(query, :mod_action, "Not banned") do
     from users in query,
-      where: not fragment("? -> ? @> ?", users.data, "restrictions", "\"Login\"")
+      where: "Login" not in users.restrictions
   end
 
   def _where(query, :mod_action, "Muted") do
     from users in query,
-      where: fragment("? -> ? @> ?", users.data, "restrictions", "\"All chat\"")
-  end
-
-  def _where(query, :mod_action, "Shadowbanned") do
-    from users in query,
-      where: fragment("? ->> ? = ?", users.data, "shadowbanned", "true")
+      where: "All chat" in users.restrictions
   end
 
   def _where(query, :mod_action, "Warned") do
     from users in query,
-      where: fragment("? -> ? @> ?", users.data, "restrictions", "\"Warning reminder\"")
+      where: "Warning reminder" in users.restrictions
   end
 
   def _where(query, :mod_action, "Any action") do
     from users in query,
-      where: fragment("? -> ? @> ?", users.data, "restrictions", "\"Warning reminder\"")
+      where: users.restrictions != ^[]
   end
 
   def _where(query, :mod_action, "Muted or banned") do
     from users in query,
-      where:
-        fragment("? -> ? @> ?", users.data, "restrictions", "\"Login\"") or
-          fragment("? -> ? @> ?", users.data, "restrictions", "\"All chat\"")
+      where: "Login" in users.restrictions or "All chat" in users.restrictions
   end
 
-  def _where(query, :mod_action, "not muted or banned") do
+  def _where(query, :mod_action, "Not muted or banned") do
     from users in query,
-      where:
-        not (fragment("? -> ? @> ?", users.data, "restrictions", "\"Login\"") or
-               fragment("? -> ? @> ?", users.data, "restrictions", "\"All chat\""))
+      where: "Login" not in users.restrictions and "All chat" not in users.restrictions
   end
 
   def _where(query, :mod_action, "Any user") do
     query
   end
 
-  def _where(query, :tester, "Trusted") do
+  def _where(query, :mod_action, action) do
     from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Trusted\"")
+      where: ^action in users.restrictions
   end
 
-  def _where(query, :tester, "Tester") do
+  def _where(query, :not_mod_action, action) do
     from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Tester\"")
-  end
-
-  def _where(query, :tester, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Tester\"")
-  end
-
-  def _where(query, :streamer, "Streamer") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Streamer\"")
-  end
-
-  def _where(query, :streamer, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Streamer\"")
-  end
-
-  def _where(query, :donor, "Donor") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Donor\"")
-  end
-
-  def _where(query, :donor, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Donor\"")
-  end
-
-  def _where(query, :gdt_member, "GDT") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"GDT\"")
-  end
-
-  def _where(query, :gdt_member, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"GDT\"")
-  end
-
-  def _where(query, :contributor, "Contributor") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Contributor\"")
-  end
-
-  def _where(query, :contributor, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Contributor\"")
-  end
-
-  def _where(query, :developer, "Developer") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Developer\"")
-  end
-
-  def _where(query, :developer, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Developer\"")
-  end
-
-  def _where(query, :overwatch, "Overwatch") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Overwatch\"")
-  end
-
-  def _where(query, :overwatch, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Overwatch\"")
-  end
-
-  def _where(query, :caster, "Caster") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Caster\"")
-  end
-
-  def _where(query, :caster, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Caster\"")
-  end
-
-  def _where(query, :tournament_player, "Player") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"Tournament player\"")
-  end
-
-  def _where(query, :tournament_player, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"Tournament player\"")
-  end
-
-  def _where(query, :vip, "VIP") do
-    from users in query,
-      where: fragment("? -> ? @> ?", users.data, "roles", "\"VIP\"")
-  end
-
-  def _where(query, :vip, "Normal") do
-    from users in query,
-      where: fragment("not ? -> ? @> ?", users.data, "roles", "\"VIP\"")
+      where: ^action not in users.restrictions
   end
 
   def _where(query, :lobby_client, lobby_client) do
     from users in query,
-      where: fragment("? ->> ? = ?", users.data, "lobby_client", ^lobby_client)
+      where: users.lobby_client == ^lobby_client
   end
 
   def _where(query, :previous_names, name) do
@@ -408,7 +236,17 @@ defmodule Teiserver.Account.UserQueries do
       where: users.last_login < ^timestamp
   end
 
-  @spec do_order_by(Ecto.Query.t(), list | nil) :: Ecto.Query.t()
+  def _where(query, :has_logged_in, true) do
+    from users in query,
+      where: not is_nil(users.last_login)
+  end
+
+  def _where(query, :has_logged_in, false) do
+    from users in query,
+      where: is_nil(users.last_login)
+  end
+
+  @spec do_order_by(t(), list | nil) :: t()
   defp do_order_by(query, nil), do: query
 
   defp do_order_by(query, params) when is_list(params) do
@@ -441,10 +279,8 @@ defmodule Teiserver.Account.UserQueries do
   end
 
   def _order_by(query, "Last logged in") do
-    field = "last_login"
-
     from users in query,
-      order_by: [desc: fragment("? -> ?", users.data, ^field)]
+      order_by: [desc: users.last_login]
   end
 
   def _order_by(query, "Last played") do
@@ -457,17 +293,7 @@ defmodule Teiserver.Account.UserQueries do
       order_by: [desc: users.last_logout]
   end
 
-  def _order_by(query, {:data, field, :asc}) do
-    from users in query,
-      order_by: [asc: fragment("? -> ?", users.data, ^field)]
-  end
-
-  def _order_by(query, {:data, field, :desc}) do
-    from users in query,
-      order_by: [desc: fragment("? -> ?", users.data, ^field)]
-  end
-
-  @spec do_preload(Ecto.Query.t(), list() | nil) :: Ecto.Query.t()
+  @spec do_preload(t(), list() | nil) :: t()
   defp do_preload(query, nil), do: query
 
   defp do_preload(query, preloads) do
@@ -478,8 +304,8 @@ defmodule Teiserver.Account.UserQueries do
   end
 
   def _preload(query, :user_stat) do
-    from user in query,
-      left_join: user_stats in assoc(user, :user_stat),
+    from users in query,
+      left_join: user_stats in assoc(users, :user_stat),
       preload: [user_stat: user_stats]
   end
 
@@ -506,4 +332,275 @@ defmodule Teiserver.Account.UserQueries do
       left_join: reports_responded in assoc(users, :reports_responded),
       preload: [reports_responded: reports_responded]
   end
+
+  # New query style
+  @spec users() :: t()
+  def users do
+    from(users in User, as: :users)
+  end
+
+  # Where id
+  @spec where_id(t(), pos_integer() | String.t()) :: t()
+  def where_id(query, id) do
+    from users in query,
+      where: users.id == ^id
+  end
+
+  @spec where_id_in(t(), [User.id()]) :: t()
+  def where_id_in(query, ids) do
+    from users in query,
+      where: users.id in ^ids
+  end
+
+  @spec where_id_not_in(t(), [User.id()]) :: t()
+  def where_id_not_in(query, ids) do
+    from users in query,
+      where: users.id not in ^ids
+  end
+
+  @spec where_steam_id(t(), pos_integer()) :: t()
+  def where_steam_id(query, steam_id) do
+    from users in query,
+      where: users.steam_id == ^steam_id
+  end
+
+  # Where name
+  @spec where_name(t(), String.t()) :: t()
+  def where_name(query, ""), do: query
+
+  def where_name(query, search_term) do
+    from users in query,
+      where: users.name == ^search_term
+  end
+
+  @spec where_name_lower(t(), String.t()) :: t()
+  def where_name_lower(query, ""), do: query
+
+  def where_name_lower(query, search_term) do
+    from users in query,
+      where: lower(users.name) == ^String.downcase(search_term)
+  end
+
+  @spec where_name_like(t(), String.t()) :: t()
+  def where_name_like(query, ""), do: query
+
+  def where_name_like(query, search_term) do
+    uname = "%" <> search_term <> "%"
+
+    from users in query,
+      where: ilike(users.name, ^uname)
+  end
+
+  # Where email
+  @spec where_email(t(), String.t()) :: t()
+  def where_email(query, ""), do: query
+
+  def where_email(query, search_term) do
+    from users in query,
+      where: users.email == ^search_term
+  end
+
+  @spec where_email_lower(t(), String.t()) :: t()
+  def where_email_lower(query, ""), do: query
+
+  def where_email_lower(query, search_term) do
+    from users in query,
+      where: lower(users.email) == ^String.downcase(search_term)
+  end
+
+  @spec where_email_like(t(), String.t()) :: t()
+  def where_email_like(query, ""), do: query
+
+  def where_email_like(query, search_term) do
+    uemail = "%" <> search_term <> "%"
+
+    from users in query,
+      where: ilike(users.email, ^uemail)
+  end
+
+  @spec where_previous_email_like(t(), String.t()) :: t()
+  def where_previous_email_like(query, ""), do: query
+
+  def where_previous_email_like(query, search_term) do
+    pattern = "%" <> search_term <> "%"
+
+    from users in query,
+      where: array_any_ilike(users.previous_emails, ^pattern)
+  end
+
+  @spec where_email_or_previous_email_like(t(), String.t()) :: t()
+  def where_email_or_previous_email_like(query, ""), do: query
+
+  def where_email_or_previous_email_like(query, search_term) do
+    pattern = "%" <> search_term <> "%"
+
+    from users in query,
+      where: ilike(users.email, ^pattern) or array_any_ilike(users.previous_emails, ^pattern)
+  end
+
+  @spec where_name_or_email_lower(t(), String.t()) :: t()
+  def where_name_or_email_lower(query, ""), do: query
+
+  def where_name_or_email_lower(query, search_term) do
+    from users in query,
+      where:
+        lower(users.email) == ^String.downcase(search_term) or
+          lower(users.name) == ^String.downcase(search_term)
+  end
+
+  @spec where_name_or_email_like(t(), String.t()) :: t()
+  def where_name_or_email_like(query, ""), do: query
+
+  def where_name_or_email_like(query, raw_search_term) do
+    search_term = "%" <> raw_search_term <> "%"
+
+    from users in query,
+      where:
+        ilike(users.email, ^search_term) or
+          ilike(users.name, ^search_term) or
+          array_any_ilike(users.previous_emails, ^search_term)
+  end
+
+  # Logged in after
+  def where_logged_in_after(query, ""), do: query
+
+  def where_logged_in_after(query, %Date{} = date) do
+    where_logged_in_after(query, DateTime.new!(date, ~T[00:00:00], "Etc/UTC"))
+  end
+
+  def where_logged_in_after(query, %DateTime{} = datetime) do
+    from users in query,
+      where: users.last_login >= ^datetime
+  end
+
+  # Logged in before
+  def where_logged_in_before(query, ""), do: query
+
+  def where_logged_in_before(query, %Date{} = date) do
+    where_logged_in_before(query, DateTime.new!(date, ~T[00:00:00], "Etc/UTC"))
+  end
+
+  def where_logged_in_before(query, %DateTime{} = datetime) do
+    from users in query,
+      where: users.last_login < ^datetime
+  end
+
+  # Where role
+  def where_has_role(query, ""), do: query
+
+  def where_has_role(query, role_name) do
+    from users in query,
+      where: ^role_name in users.roles
+  end
+
+  def where_not_has_role(query, ""), do: query
+
+  def where_not_has_role(query, role_name) do
+    from users in query,
+      where: ^role_name not in users.roles
+  end
+
+  # Where restriction
+  def where_has_restriction(query, ""), do: query
+
+  def where_has_restriction(query, restriction_name) do
+    from users in query,
+      where: ^restriction_name in users.restrictions
+  end
+
+  def where_not_has_restriction(query, ""), do: query
+
+  def where_not_has_restriction(query, restriction_name) do
+    from users in query,
+      where: ^restriction_name not in users.restrictions
+  end
+
+  # Where GDPR Forget
+  @spec where_gdpr_forget_before(t(), DateTime.t()) :: t()
+  def where_gdpr_forget_before(query, datetime) do
+    from users in query,
+      where: users.gdpr_forget_after < ^datetime
+  end
+
+  @spec where_gdpr_forget_after(t(), DateTime.t()) :: t()
+  def where_gdpr_forget_after(query, datetime) do
+    from users in query,
+      where: users.gdpr_forget_after > ^datetime
+  end
+
+  # Where -other-
+  @spec where_smurf_of(t(), User.id()) :: t()
+  def where_smurf_of(query, user_id) do
+    from users in query,
+      where: users.smurf_of_id == ^user_id
+  end
+
+  @spec where_registered_before(t(), DateTime.t()) :: t()
+  def where_registered_before(query, timestamp) do
+    from users in query,
+      where: users.inserted_at < ^timestamp
+  end
+
+  @spec where_registered_after(t(), DateTime.t()) :: t()
+  def where_registered_after(query, timestamp) do
+    from users in query,
+      where: users.inserted_at >= ^timestamp
+  end
+
+  # Joins
+  def join_user_stats(query) do
+    if has_named_binding?(query, :user_stats) do
+      query
+    else
+      from [users: users] in query,
+        left_join: user_stats in UserStat,
+        as: :user_stats,
+        on: user_stats.user_id == users.id
+    end
+  end
+
+  # Preloads
+  @spec load_user_stat(t()) :: t()
+  def load_user_stat(query) do
+    query = join_user_stats(query)
+
+    from [users: users, user_stats: user_stats] in query,
+      preload: [user_stat: user_stats]
+  end
+
+  # Ordering
+  @spec order_by_name(t(), :asc | :desc) :: t()
+  def order_by_name(query, direction \\ :asc) do
+    if direction == :asc do
+      from(users in query, order_by: [asc: users.name])
+    else
+      from(users in query, order_by: [desc: users.name])
+    end
+  end
+
+  @spec order_by_inserted_at(t(), :asc | :desc) :: t()
+  def order_by_inserted_at(query, direction \\ :asc) do
+    if direction == :asc do
+      from(users in query, order_by: [asc: users.inserted_at])
+    else
+      from(users in query, order_by: [desc: users.inserted_at])
+    end
+  end
+
+  @spec order_by_last_login(t(), :asc | :desc) :: t()
+  def order_by_last_login(query, direction \\ :asc) do
+    if direction == :asc do
+      from(users in query, order_by: [asc: users.last_login])
+    else
+      from(users in query, order_by: [desc: users.last_login])
+    end
+  end
+
+  @spec order_by_from_string(t(), String.t()) :: t()
+  def order_by_from_string(query, "Newest first"), do: order_by_inserted_at(query, :desc)
+  def order_by_from_string(query, "Oldest first"), do: order_by_inserted_at(query, :asc)
+  def order_by_from_string(query, "Alphabetical (A-Z)"), do: order_by_name(query, :asc)
+  def order_by_from_string(query, "Alphabetical (Z-A)"), do: order_by_name(query, :desc)
+  def order_by_from_string(query, "Most recent login first"), do: order_by_last_login(query, :asc)
+  def order_by_from_string(query, "Oldest login first"), do: order_by_last_login(query, :desc)
 end

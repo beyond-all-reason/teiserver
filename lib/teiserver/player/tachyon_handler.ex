@@ -3,21 +3,51 @@ defmodule Teiserver.Player.TachyonHandler do
   Player specific code to handle tachyon logins and actions
   """
 
-  require Logger
-  alias Teiserver.Helpers.{BurstyRateLimiter, Collections}
-  alias Teiserver.Tachyon.Schema
-  alias Teiserver.Tachyon.Handler
-  alias Teiserver.Data.Types, as: T
-  alias Teiserver.{Account, Player, Matchmaking, Messaging}
+  alias Teiserver.Account
+  alias Teiserver.Account.Login
+  alias Teiserver.Account.User
+  alias Teiserver.Helpers.BurstyRateLimiter
+  alias Teiserver.Helpers.Collections
   alias Teiserver.Helpers.TachyonParser
+  alias Teiserver.Matchmaking
+  alias Teiserver.Messaging
+  alias Teiserver.Moderation
+  alias Teiserver.Moderation.ReportLib
+  alias Teiserver.Party.Types, as: PartyTypes
+  alias Teiserver.Player
+  alias Teiserver.Player.LoginQueue
+  alias Teiserver.Player.Registry
+  alias Teiserver.Player.Session
+  alias Teiserver.Player.SessionRegistry
+  alias Teiserver.Player.SessionSupervisor
+  alias Teiserver.Player.Types, as: PT
+  alias Teiserver.Tachyon.Handler
+  alias Teiserver.Tachyon.Schema
+  alias Teiserver.TachyonLobby.Types, as: LT
+  alias TeiserverWeb.Tachyon.Versioning
+
+  require Logger
 
   @behaviour Handler
 
-  @type state :: %{
-          user: T.user(),
-          sess_monitor: reference(),
-          pending_responses: Handler.pending_responses()
-        }
+  @extra_text_max_length 255
+
+  # the tachyon report flow has no equivalent of the web wizard's sub type step
+  @report_sub_type "other"
+
+  @type state ::
+          %{
+            user: User.t(),
+            version: Versioning.version(),
+            status: :waiting
+          }
+          | %{
+              user: User.t(),
+              version: Versioning.version(),
+              status: :admitted,
+              sess_monitor: reference(),
+              pending_responses: Handler.pending_responses()
+            }
 
   @impl Handler
   def connect(conn) do
@@ -25,8 +55,8 @@ defmodule Teiserver.Player.TachyonHandler do
     user = conn.assigns[:token].owner
 
     with addr when is_list(addr) <- :inet.ntoa(conn.remote_ip),
-         {:ok, user} <- Teiserver.CacheUser.tachyon_login(user, to_string(addr), lobby_client) do
-      {:ok, %{user: user}}
+         {:ok, user} <- Login.tachyon_login(user, to_string(addr), lobby_client) do
+      {:ok, %{user: user, version: conn.assigns.tachyon_version}}
     else
       {:error, :einval} ->
         {:error, 404, "Invalid remote address"}
@@ -40,21 +70,44 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   @impl Handler
-  @spec init(%{user: T.user()}) :: Handler.result()
+  @spec init(%{user: User.t(), version: Versioning.version()}) :: Handler.result()
   def init(initial_state) do
-    # this is inside the process that maintain the connection
-    {:ok, session_pid, sess_state} = setup_session(initial_state.user)
-
-    sess_monitor = Process.monitor(session_pid)
-
-    state =
-      initial_state |> Map.put(:sess_monitor, sess_monitor) |> Map.put(:pending_responses, %{})
-
     user = initial_state.user
     Logger.metadata(actor_type: :connection, actor_id: to_string(user.id))
 
-    event = build_user_self_event(user, sess_state)
-    {:event, "user/self", event, state}
+    cond do
+      Player.lookup_session(user.id) != nil ->
+        do_admit(initial_state)
+
+      LoginQueue.attempt_login(user.id) ->
+        do_admit(initial_state)
+
+      true ->
+        state = Map.put(initial_state, :status, :waiting)
+        {:ok, state}
+    end
+  end
+
+  defp do_admit(state) do
+    {:ok, session_pid, sess_state} = setup_session(state.user)
+    sess_monitor = Process.monitor(session_pid)
+
+    new_state =
+      state
+      |> Map.put(:status, :admitted)
+      |> Map.put(:sess_monitor, sess_monitor)
+      |> Map.put(:pending_responses, Map.get(state, :pending_responses, %{}))
+
+    event = build_user_self_event(state.user, sess_state)
+    {:event, "user/self", event, new_state}
+  end
+
+  @doc """
+  Notify the connection handler that login has been accepted and admission can proceed.
+  Called by `LoginQueue` when a slot opens for a queued player.
+  """
+  def notify_login_accepted(pid) when is_pid(pid) do
+    send(pid, :login_accepted)
   end
 
   def force_disconnect(nil), do: :ok
@@ -69,7 +122,11 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   @impl Handler
-  def handle_info({:DOWN, _, :process, _, reason}, state) do
+  def handle_info(:login_accepted, state) do
+    do_admit(state)
+  end
+
+  def handle_info({:DOWN, _ref, :process, _pid, reason}, state) do
     Logger.warning(
       "Session for player went down because #{inspect(reason)}, terminating connection"
     )
@@ -116,8 +173,14 @@ defmodule Teiserver.Player.TachyonHandler do
     {:event, "matchmaking/queuesJoined", data, state}
   end
 
-  def handle_info({:battle_start, data}, state) do
+  def handle_info({:battle_start, %PT.BattleState{} = battle_state}, state) do
+    data = battle_state_to_tachyon(battle_state)
+
     {:request, "battle/start", data, [], state}
+  end
+
+  def handle_info({:battle_ended, battle_ended_data}, state) do
+    {:event, "battle/ended", battle_ended_to_tachyon(battle_ended_data), state}
   end
 
   def handle_info({:messaging, {:received, message}}, state) do
@@ -150,7 +213,8 @@ defmodule Teiserver.Player.TachyonHandler do
         %{
           userId: to_string(user_state.user_id),
           username: user_state.username,
-          clanId: user_state.clan_id,
+          displayName: user_state.username,
+          clanId: nil,
           country: user_state.country,
           status: user_state.status,
           roles: roles_to_tachyon(user_state.roles)
@@ -161,17 +225,17 @@ defmodule Teiserver.Player.TachyonHandler do
     {:event, "user/updated", event, state}
   end
 
-  def handle_info({:user, {:role_updated, roles}}, state) do
-    event = build_user_self_event(%{state.user | roles: roles}, state)
+  def handle_info({:user, {:role_updated, roles, sess_state}}, state) do
+    event = build_user_self_event(%{state.user | roles: roles}, sess_state)
     {:event, "user/self", event, state}
   end
 
-  def handle_info({:party, {:invited, party_state}}, state) do
+  def handle_info({:party, {:invited, %PartyTypes.Overview{} = party_state}}, state) do
     event = %{party: party_state_to_tachyon(party_state)}
     {:event, "party/invited", event, state}
   end
 
-  def handle_info({:party, {:updated, party_state}}, state) do
+  def handle_info({:party, {:updated, %PartyTypes.Overview{} = party_state}}, state) do
     event = party_state_to_tachyon(party_state)
     {:event, "party/updated", event, state}
   end
@@ -184,44 +248,42 @@ defmodule Teiserver.Player.TachyonHandler do
   def handle_info({:lobby, lobby_id, {:updated, update}}, state) do
     data = lobby_update_to_tachyon(lobby_id, update)
 
-    {:event, "lobby/updated", data, state}
+    if data != %{},
+      do: {:event, "lobby/updated", data, state},
+      else: {:ok, state}
+  end
+
+  def handle_info({:lobby, _lobby_id, {:vote_ended, vote_id, outcome}}, state) do
+    data = %{id: vote_id, outcome: outcome}
+    {:event, "lobby/voteEnded", data, state}
   end
 
   def handle_info({:lobby, lobby_id, {:left, reason}}, state) do
-    {:event, "lobby/left", %{id: lobby_id, reason: reason}, state}
-  end
-
-  def handle_info({:lobby_list, {:add_lobby, lobby_id, overview}}, state) do
-    data = %{lobbies: %{lobby_id => lobby_overview_to_tachyon(lobby_id, overview)}}
-    {:event, "lobby/listUpdated", data, state}
-  end
-
-  def handle_info({:lobby_list, {:update_lobby, lobby_id, overview}}, state) do
-    data = %{lobbies: %{lobby_id => lobby_overview_to_tachyon(lobby_id, overview)}}
-    {:event, "lobby/listUpdated", data, state}
-  end
-
-  def handle_info({:lobby_list, {:update_lobbies, lobbies}}, state) do
     data =
-      Enum.map(lobbies, fn {id, overview} -> {id, lobby_overview_to_tachyon(id, overview)} end)
-      |> Map.new()
+      case reason do
+        :kicked ->
+          %{id: lobby_id, reason: "kicked"}
 
-    {:event, "lobby/listUpdated", %{lobbies: data}, state}
+        {:error, msg} ->
+          %{id: lobby_id, reason: msg}
+
+        {:banned, dt} ->
+          %{id: lobby_id, reason: "banned", bannedUntil: DateTime.to_unix(dt, :microsecond)}
+      end
+
+    {:event, "lobby/left", data, state}
   end
 
-  def handle_info({:lobby_list, {:remove_lobby, lobby_id}}, state) do
-    data = %{lobbies: %{lobby_id => nil}}
+  def handle_info({:lobby_list, {:update_lobbies, changes}}, state) do
+    data = %{
+      lobbies:
+        Enum.map(changes, fn {id, change} ->
+          {id, lobby_overview_to_tachyon(id, change)}
+        end)
+        |> Enum.into(%{})
+    }
+
     {:event, "lobby/listUpdated", data, state}
-  end
-
-  def handle_info({:lobby_list, {:reset_list, lobbies}}, state) do
-    lobbies =
-      Enum.map(lobbies, fn {lobby_id, overview} ->
-        {lobby_id, lobby_overview_to_tachyon(lobby_id, overview)}
-      end)
-      |> Enum.into(%{})
-
-    {:event, "lobby/listReset", %{lobbies: lobbies}, state}
   end
 
   def handle_info({:timeout, message_id}, state)
@@ -231,12 +293,17 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_info(:force_disconnect, state) do
-    # credo:disable-for-next-line Credo.Check.Design.TagTODO
     # TODO: send a proper tachyon message to inform the client it is getting disconnected
     {:stop, :normal, state}
   end
 
-  def handle_info(_msg, state) do
+  def handle_info({:EXIT, _pid, :shutdown}, state) do
+    # TODO: send a proper tachyon message to inform the client it is getting disconnected
+    {:stop, :normal, state}
+  end
+
+  def handle_info(msg, state) do
+    Logger.warning("unhandled info message: #{inspect(msg)}")
     {:ok, state}
   end
 
@@ -248,14 +315,24 @@ defmodule Teiserver.Player.TachyonHandler do
           term(),
           state()
         ) :: WebSock.handle_result()
+  def handle_command(
+        _command_id,
+        _message_type,
+        _message_id,
+        _message,
+        %{status: :waiting} = state
+      ) do
+    {:error_response, :invalid_request, "waiting for login", state}
+  end
+
   def handle_command("system/disconnect", "request", _message_id, _message, state) do
-    Player.Session.disconnect(state.user.id)
+    Session.disconnect(state.user.id)
 
     {:stop, :normal, state}
   end
 
   def handle_command("system/serverStats", "request", _message_id, _message, state) do
-    user_count = Teiserver.Player.SessionRegistry.count()
+    user_count = SessionRegistry.count()
 
     {:response, %{userCount: user_count}, state}
   end
@@ -287,7 +364,7 @@ defmodule Teiserver.Player.TachyonHandler do
     queues =
       Enum.map(message["data"]["queues"], fn x -> {x["id"], x["version"]} end)
 
-    case Player.Session.join_queues(state.user.id, queues) do
+    case Session.join_queues(state.user.id, queues) do
       :ok ->
         {:response, state}
 
@@ -321,7 +398,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("matchmaking/cancel", "request", _message_id, _message, state) do
-    case Player.Session.leave_queues(state.user.id) do
+    case Session.leave_queues(state.user.id) do
       :ok ->
         {:response, {nil, [Schema.event("matchmaking/cancelled", %{reason: :intentional})]},
          state}
@@ -332,36 +409,46 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("matchmaking/ready", "request", _message_id, _message, state) do
-    case Player.Session.matchmaking_ready(state.user.id) do
+    case Session.matchmaking_ready(state.user.id) do
       :ok -> {:response, state}
       {:error, :no_match} -> {:error_response, :no_match, state}
     end
   end
 
   def handle_command("messaging/send", "request", _message_id, msg, state) do
-    # credo:disable-for-next-line Credo.Check.Readability.WithSingleClause
-    with {:ok, target} <- message_target_from_tachyon(msg["data"]["target"]) do
-      case target do
-        {:player, _} ->
-          msg =
-            Messaging.new(
-              msg["data"]["message"],
-              {:player, state.user.id},
-              :erlang.monotonic_time(:micro_seconds)
-            )
+    case message_target_from_tachyon(msg["data"]["target"]) do
+      {:ok, target} ->
+        case target do
+          {:player, user_id} ->
+            msg =
+              Messaging.new(
+                msg["data"]["message"],
+                {:player, state.user.id},
+                :erlang.monotonic_time(:micro_seconds)
+              )
 
-          case Messaging.send(msg, target) do
-            :ok -> {:response, state}
-            {:error, :invalid_recipient} -> {:error_response, :invalid_target, state}
-          end
+            case Messaging.send(msg, target) do
+              :ok ->
+                Messaging.persist_direct_message(msg, user_id)
+                {:response, state}
 
-        :party ->
-          case Player.Session.send_party_message(state.user.id, msg["data"]["message"]) do
-            :ok -> {:response, state}
-            {:error, reason} -> {:error_response, :invalid_request, inspect(reason), state}
-          end
-      end
-    else
+              {:error, :invalid_recipient} ->
+                {:error_response, :invalid_target, state}
+            end
+
+          :party ->
+            case Session.send_party_message(state.user.id, msg["data"]["message"]) do
+              :ok -> {:response, state}
+              {:error, reason} -> {:error_response, :invalid_request, inspect(reason), state}
+            end
+
+          :lobby ->
+            case Session.send_lobby_message(state.user.id, msg["data"]["message"]) do
+              :ok -> {:response, state}
+              {:error, reason} -> {:error_response, :invalid_request, inspect(reason), state}
+            end
+        end
+
       {:error, :invalid_recipient} ->
         {:error_response, :invalid_target, state}
     end
@@ -371,7 +458,7 @@ defmodule Teiserver.Player.TachyonHandler do
     since = parse_since(msg["data"]["since"])
 
     {:ok, has_missed_messages, msg_to_send} =
-      Player.Session.subscribe_received(state.user.id, since)
+      Session.subscribe_received(state.user.id, since)
 
     response = %{hasMissedMessages: has_missed_messages}
 
@@ -388,15 +475,16 @@ defmodule Teiserver.Player.TachyonHandler do
     user = Account.get_user_by_id(user_id)
 
     if user != nil do
-      %{status: status} = Player.Session.get_user_info(user.id)
+      %{status: status} = Session.get_user_info(user.id)
+      country = Account.get_user_stat_data(user.id)["country"] || "??"
 
       resp =
         %{
           userId: to_string(user.id),
           username: user.name,
           displayName: user.name,
-          clanId: user.clan_id,
-          countryCode: user.country,
+          clanId: nil,
+          countryCode: country,
           status: status,
           roles: roles_to_tachyon(user.roles)
         }
@@ -404,6 +492,51 @@ defmodule Teiserver.Player.TachyonHandler do
       {:response, resp, state}
     else
       {:error_response, :unknown_user, state}
+    end
+  end
+
+  def handle_command("user/report", "request", _message_id, msg, state) do
+    %{"userIds" => raw_ids, "reason" => %{"type" => type}} = msg["data"]
+
+    with :ok <- check_reporting_allowed(state.user.id),
+         {:ok, type} <- parse_report_type(type),
+         {:ok, target_ids} <- parse_report_targets(raw_ids, state.user.id) do
+      extra_text = clamp_extra_text(msg["data"]["message"])
+
+      results =
+        Enum.map(target_ids, fn target_id ->
+          Moderation.create_report(%{
+            reporter_id: state.user.id,
+            target_id: target_id,
+            type: type,
+            sub_type: @report_sub_type,
+            extra_text: extra_text
+          })
+        end)
+
+      case Enum.find(results, &match?({:error, _}, &1)) do
+        nil ->
+          {:response, state}
+
+        {:error, changeset} ->
+          Logger.error("cannot create report #{inspect(changeset.errors)}")
+          {:error_response, :internal_error, state}
+      end
+    else
+      {:error, :restricted} ->
+        {:error_response, :unauthorized, "restricted from submitting new reports", state}
+
+      {:error, :unknown_user} ->
+        {:error_response, :unknown_user, state}
+
+      {:error, :unknown_report_type} ->
+        {:error_response, :invalid_request, "unknown report type", state}
+
+      {:error, :no_targets} ->
+        {:error_response, :invalid_request, "no user to report", state}
+
+      {:error, :self_report} ->
+        {:error_response, :invalid_request, "cannot report yourself", state}
     end
   end
 
@@ -424,11 +557,11 @@ defmodule Teiserver.Player.TachyonHandler do
          {:ok, data} <- Account.create_friend_request(state.user.id, target.id) do
       case data do
         %Account.FriendRequest{} ->
-          Player.Session.friend_request_received(target.id, state.user.id)
+          Session.friend_request_received(target.id, state.user.id)
 
         :auto_accepted ->
-          Player.Session.friend_request_accepted(target.id, state.user.id)
-          Player.Session.friend_request_accepted(state.user.id, target.id)
+          Session.friend_request_accepted(target.id, state.user.id)
+          Session.friend_request_accepted(state.user.id, target.id)
       end
 
       {:response, state}
@@ -454,7 +587,7 @@ defmodule Teiserver.Player.TachyonHandler do
   def handle_command("friend/acceptRequest", "request", _message_id, msg, state) do
     with {:ok, originator_id} <- TachyonParser.parse_user_id(msg["data"]["from"]),
          :ok <- Account.accept_friend_request(originator_id, state.user.id) do
-      Player.Session.friend_request_accepted(originator_id, state.user.id)
+      Session.friend_request_accepted(originator_id, state.user.id)
       {:response, state}
     else
       {:error, :invalid_id} ->
@@ -468,7 +601,7 @@ defmodule Teiserver.Player.TachyonHandler do
   def handle_command("friend/rejectRequest", "request", _message_id, msg, state) do
     with {:ok, originator_id} <- TachyonParser.parse_user_id(msg["data"]["from"]),
          :ok <- Account.decline_friend_request(originator_id, state.user.id) do
-      Player.Session.friend_request_rejected(originator_id, state.user.id)
+      Session.friend_request_rejected(originator_id, state.user.id)
       {:response, state}
     else
       {:error, :invalid_id} ->
@@ -487,13 +620,13 @@ defmodule Teiserver.Player.TachyonHandler do
   def handle_command("friend/cancelRequest", "request", _message_id, msg, state) do
     with {:ok, target_id} <- TachyonParser.parse_user_id(msg["data"]["to"]),
          :ok <- Account.rescind_friend_request(state.user.id, target_id) do
-      Player.Session.friend_request_cancelled(target_id, state.user.id)
+      Session.friend_request_cancelled(target_id, state.user.id)
       {:response, state}
     else
       {:error, "no request"} ->
         {:response, state}
 
-      _ ->
+      _other ->
         {:error_response, :invalid_user, state}
     end
   end
@@ -502,7 +635,7 @@ defmodule Teiserver.Player.TachyonHandler do
     with {:ok, target_id} <- TachyonParser.parse_user_id(msg["data"]["userId"]),
          %Account.Friend{} = friend <- Account.get_friend(state.user.id, target_id),
          {:ok, _changeset} <- Account.delete_friend(friend) do
-      Player.Session.friend_removed(target_id, state.user.id)
+      Session.friend_removed(target_id, state.user.id)
       {:response, state}
     else
       nil ->
@@ -521,7 +654,7 @@ defmodule Teiserver.Player.TachyonHandler do
     {ok_ids, invalid_ids} = TachyonParser.parse_user_ids(msg["data"]["userIds"])
 
     if Enum.empty?(invalid_ids) do
-      case Player.Session.subscribe_updates(state.user.id, ok_ids) do
+      case Session.subscribe_updates(state.user.id, ok_ids) do
         :ok ->
           {:response, state}
 
@@ -539,7 +672,7 @@ defmodule Teiserver.Player.TachyonHandler do
     {ok_ids, invalid_ids} = TachyonParser.parse_user_ids(msg["data"]["userIds"])
 
     if Enum.empty?(invalid_ids) do
-      case Player.Session.unsubscribe_updates(state.user.id, ok_ids) do
+      case Session.unsubscribe_updates(state.user.id, ok_ids) do
         :ok ->
           {:response, state}
 
@@ -554,9 +687,9 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("party/create", "request", _message_id, _msg, state) do
-    case Player.Session.create_party(state.user.id) do
-      {:ok, party_id} ->
-        data = %{partyId: party_id}
+    case Session.create_party(state.user.id) do
+      {:ok, party_state} ->
+        data = %{party: party_state_to_tachyon(party_state)}
         {:response, data, state}
 
       {:error, :already_in_party} ->
@@ -568,7 +701,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("party/leave", "request", _message_id, _msg, state) do
-    case Player.Session.leave_party(state.user.id) do
+    case Session.leave_party(state.user.id) do
       :ok ->
         {:response, state}
 
@@ -587,7 +720,7 @@ defmodule Teiserver.Player.TachyonHandler do
     raw_user_id = msg["data"]["userId"]
 
     with {:ok, id} <- TachyonParser.parse_user_id(raw_user_id),
-         :ok <- Player.Session.invite_to_party(state.user.id, id) do
+         :ok <- Session.invite_to_party(state.user.id, id) do
       {:response, state}
     else
       {:error, reason} when reason in [:invalid_player, :invalid_user] ->
@@ -602,7 +735,7 @@ defmodule Teiserver.Player.TachyonHandler do
   def handle_command("party/acceptInvite", "request", _message_id, msg, state) do
     party_id = msg["data"]["partyId"]
 
-    case Player.Session.accept_invite_to_party(state.user.id, party_id) do
+    case Session.accept_invite_to_party(state.user.id, party_id) do
       :ok ->
         {:response, state}
 
@@ -614,7 +747,7 @@ defmodule Teiserver.Player.TachyonHandler do
   def handle_command("party/declineInvite", "request", _message_id, msg, state) do
     party_id = msg["data"]["partyId"]
 
-    case Player.Session.decline_invite_to_party(state.user.id, party_id) do
+    case Session.decline_invite_to_party(state.user.id, party_id) do
       :ok ->
         {:response, state}
 
@@ -625,7 +758,7 @@ defmodule Teiserver.Player.TachyonHandler do
 
   def handle_command("party/cancelInvite", "request", _message_id, msg, state) do
     with {:ok, user_id} <- TachyonParser.parse_user_id(msg["data"]["userId"]),
-         :ok <- Player.Session.cancel_invite_to_party(state.user.id, user_id) do
+         :ok <- Session.cancel_invite_to_party(state.user.id, user_id) do
       {:response, state}
     else
       {:error, reason} ->
@@ -635,7 +768,7 @@ defmodule Teiserver.Player.TachyonHandler do
 
   def handle_command("party/kickMember", "request", _message_id, msg, state) do
     with {:ok, target_id} <- TachyonParser.parse_user_id(msg["data"]["userId"]),
-         :ok <- Player.Session.kick_party_member(state.user.id, target_id) do
+         :ok <- Session.kick_party_member(state.user.id, target_id) do
       {:response, state}
     else
       {:error, reason} ->
@@ -644,10 +777,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/create", "request", _msg_id, msg, state) do
-    # credo:disable-for-next-line Credo.Check.Design.TagTODO
-    # TODO: the `lobby/update` has very similar logic. There should be a way
-    # to combine the parsing
-    create_data = %{
+    create_data = %PT.LobbyStartParams{
       name: msg["data"]["name"],
       map_name: msg["data"]["mapName"],
       ally_team_config:
@@ -655,7 +785,7 @@ defmodule Teiserver.Player.TachyonHandler do
           sb = at["startBox"]
           teams = for t <- at["teams"], do: %{max_players: t["maxPlayers"]}
 
-          %{
+          %LT.AllyTeamConfig{
             max_teams: at["maxTeams"],
             start_box: %{
               top: sb["top"],
@@ -665,10 +795,16 @@ defmodule Teiserver.Player.TachyonHandler do
             },
             teams: teams
           }
-        end
+        end,
+      boss_enabled?: msg["data"]["areBossesEnabled"],
+      game_options:
+        Map.get(msg["data"], "gameOptions", %{})
+        |> Enum.map(fn {k, v} -> {k, v["value"]} end)
+        |> Enum.into(%{}),
+      tags: Map.get(msg["data"], "tags", %{})
     }
 
-    case Player.Session.create_lobby(state.user.id, create_data) do
+    case Session.create_lobby(state.user.id, create_data) do
       {:ok, details} ->
         data = lobby_details_to_tachyon(details)
 
@@ -680,7 +816,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/join", "request", _msg_id, msg, state) do
-    case Player.Session.lobby_join(state.user.id, msg["data"]["id"]) do
+    case Session.lobby_join(state.user.id, msg["data"]["id"]) do
       {:ok, details} ->
         data = lobby_details_to_tachyon(details)
         {:response, data, state}
@@ -688,13 +824,17 @@ defmodule Teiserver.Player.TachyonHandler do
       {:error, :lobby_full} ->
         {:error_response, :lobby_full, state}
 
+      {:error, :banned, ban_until} ->
+        details = "Banned until #{DateTime.to_iso8601(ban_until)}"
+        {:error_response, :banned, details, state}
+
       {:error, reason} ->
         {:error_response, :invalid_request, to_string(reason), state}
     end
   end
 
   def handle_command("lobby/leave", "request", _msg_id, _msg, state) do
-    case Player.Session.lobby_leave(state.user.id) do
+    case Session.lobby_leave(state.user.id) do
       :ok ->
         {:response, state}
 
@@ -705,7 +845,7 @@ defmodule Teiserver.Player.TachyonHandler do
 
   def handle_command("lobby/joinAllyTeam", "request", _msg_id, msg, state) do
     with {:ok, ally_team} <- TachyonParser.parse_int(msg["data"]["allyTeam"]),
-         :ok <- Player.Session.lobby_join_ally_team(state.user.id, ally_team) do
+         :ok <- Session.lobby_join_ally_team(state.user.id, ally_team) do
       {:response, state}
     else
       {:error, :invalid_int} ->
@@ -720,7 +860,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/spectate", "request", _msg_id, _msg, state) do
-    case Player.Session.lobby_spectate(state.user.id) do
+    case Session.lobby_spectate(state.user.id) do
       :ok ->
         {:response, state}
 
@@ -733,7 +873,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/joinQueue", "request", _msg_id, _msg, state) do
-    case Player.Session.lobby_join_queue(state.user.id) do
+    case Session.lobby_join_queue(state.user.id) do
       :ok ->
         {:response, state}
 
@@ -752,7 +892,7 @@ defmodule Teiserver.Player.TachyonHandler do
 
     with {:ok, ally_team} <- TachyonParser.parse_int(data["allyTeam"]),
          {:ok, bot_id} <-
-           Player.Session.lobby_add_bot(state.user.id, ally_team, data["shortName"], opts) do
+           Session.lobby_add_bot(state.user.id, ally_team, data["shortName"], opts) do
       {:response, %{id: bot_id}, state}
     else
       {:error, :invalid_int} ->
@@ -767,7 +907,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/removeBot", "request", _msg_id, msg, state) do
-    case Player.Session.lobby_remove_bot(state.user.id, msg["data"]["id"]) do
+    case Session.lobby_remove_bot(state.user.id, msg["data"]["id"]) do
       :ok ->
         {:response, state}
 
@@ -796,7 +936,7 @@ defmodule Teiserver.Player.TachyonHandler do
         end
       end)
 
-    case Player.Session.lobby_update_bot(state.user.id, update_data) do
+    case Session.lobby_update_bot(state.user.id, update_data) do
       :ok ->
         {:response, state}
 
@@ -809,15 +949,29 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/update", "request", _msg_id, %{"data" => data}, state) do
-    keys = [
-      {"name", :name},
-      {"mapName", :map_name},
-      {"allyTeamConfig", :ally_team_config, &ally_team_config_from_tachyon/1}
-    ]
+    mappings = %{
+      "name" => :name,
+      "mapName" => :map_name,
+      "allyTeamConfig" =>
+        {:ally_team_config, LT.AllyTeamConfig,
+         %{
+           "maxTeams" => :max_teams,
+           "startBox" =>
+             {:start_box,
+              %{"top" => :top, "bottom" => :bottom, "left" => :left, "right" => :right}},
+           "teams" => {:teams, %{"maxPlayers" => :max_players}}
+         }},
+      "gameOptions" =>
+        {:game_options,
+         fn opts ->
+           Enum.map(opts, fn {k, v} -> {k, v["value"]} end) |> Enum.into(%{})
+         end},
+      "tags" => :tags
+    }
 
-    update_data = Enum.reduce(keys, %{}, &convert_key(&1, data, &2))
+    update_data = Collections.transform_map(data, mappings)
 
-    case Player.Session.lobby_update_properties(state.user.id, update_data) do
+    case Session.lobby_update_properties(state.user.id, update_data) do
       :ok ->
         {:response, state}
 
@@ -826,11 +980,52 @@ defmodule Teiserver.Player.TachyonHandler do
     end
   end
 
+  def handle_command("lobby/voteSubmit", "request", _msg_id, %{"data" => data}, state) do
+    result =
+      Session.lobby_vote_submit(
+        state.user.id,
+        data["id"],
+        String.to_existing_atom(data["vote"])
+      )
+
+    case result do
+      :ok ->
+        {:response, state}
+
+      {:error, reason} ->
+        {:error_response, :invalid_request, to_string(reason), state}
+    end
+  end
+
+  def handle_command("lobby/appointBoss", "request", _msg_id, %{"data" => data}, state) do
+    with {:ok, target_id} <- TachyonParser.parse_user_id(data["userId"]),
+         :ok <- Session.lobby_appoint_boss(state.user.id, target_id) do
+      {:response, state}
+    else
+      {:error, err} -> {:error_response, :invalid_request, to_string(err), state}
+    end
+  end
+
+  def handle_command("lobby/unboss", "request", _msg_id, %{"data" => data}, state) do
+    user_id =
+      case data["userId"] do
+        nil -> {:ok, state.user.id}
+        raw -> TachyonParser.parse_user_id(raw)
+      end
+
+    with {:ok, boss_id} <- user_id,
+         :ok <- Session.lobby_unboss(state.user.id, boss_id) do
+      {:response, state}
+    else
+      {:error, err} -> {:error_response, :invalid_request, to_string(err), state}
+    end
+  end
+
   def handle_command("lobby/updateClientStatus", "request", _msg_id, %{"data" => data}, state) do
     mappings = %{"isReady" => :ready?, "assetStatus" => {:asset_status, &parse_asset_status/1}}
     change_status = Collections.transform_map(data, mappings)
 
-    case Player.Session.lobby_update_client_status(state.user.id, change_status) do
+    case Session.lobby_update_client_status(state.user.id, change_status) do
       :ok ->
         {:response, state}
 
@@ -840,7 +1035,17 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/startBattle", "request", _msg_id, _msg, state) do
-    case Player.Session.lobby_start_battle(state.user.id) do
+    case Session.lobby_start_battle(state.user.id) do
+      :ok ->
+        {:response, state}
+
+      {:error, reason} ->
+        {:error_response, :invalid_request, to_string(reason), state}
+    end
+  end
+
+  def handle_command("lobby/joinBattle", "request", _msg_id, _msg, state) do
+    case Session.lobby_join_battle(state.user.id) do
       :ok ->
         {:response, state}
 
@@ -850,7 +1055,7 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/subscribeList", "request", _msg_id, _msg, state) do
-    case Player.Session.subscribe_lobby_list(state.user.id) do
+    case Session.subscribe_lobby_list(state.user.id) do
       {:ok, list} ->
         ev =
           Schema.event("lobby/listReset", %{
@@ -866,8 +1071,24 @@ defmodule Teiserver.Player.TachyonHandler do
   end
 
   def handle_command("lobby/unsubscribeList", "request", _msg_id, _msg, state) do
-    :ok = Player.Session.unsubscribe_lobby_list(state.user.id)
+    :ok = Session.unsubscribe_lobby_list(state.user.id)
     {:response, state}
+  end
+
+  def handle_command("lobby/kickban", "request", _msg_id, %{"data" => data}, state) do
+    case TachyonParser.parse_user_id(data["userId"]) do
+      {:ok, target_id} ->
+        ban_until = parse_ban_until(data["banUntil"])
+
+        case Session.lobby_kickban(state.user.id, target_id, ban_until) do
+          :ok -> {:response, state}
+          {:error, :not_boss} -> {:error_response, :invalid_request, state}
+          {:error, reason} -> {:error_response, :invalid_request, inspect(reason), state}
+        end
+
+      {:error, err} ->
+        {:error_response, :invalid_request, inspect(err), state}
+    end
   end
 
   def handle_command(_command_id, _message_type, _message_id, _message, state) do
@@ -877,13 +1098,13 @@ defmodule Teiserver.Player.TachyonHandler do
   defp build_user_self_event(user, sess_state) do
     {friends, incoming, outgoing} = get_user_friends(user.id)
 
-    %{
+    event = %{
       user: %{
         userId: to_string(user.id),
         username: user.name,
         displayName: user.name,
-        clanId: user.clan_id,
-        countryCode: user.country,
+        clanId: nil,
+        countryCode: Account.get_user_stat_data(user.id)["country"] || "??",
         status: :menu,
         party: party_state_to_tachyon(sess_state.party),
         invitedToParties: Enum.map(sess_state.invited_to_parties, &party_state_to_tachyon/1),
@@ -891,10 +1112,20 @@ defmodule Teiserver.Player.TachyonHandler do
         outgoingFriendRequest: outgoing,
         incomingFriendRequest: incoming,
         ignoreIds: [],
-        currentLobby: sess_state[:current_lobby],
+        matchmaking: matchmaking_state_to_tachyon(sess_state.matchmaking),
+        # TODO. For now it's just there so clients don't break on missing
+        # required property
+        clanInvites: [],
+        currentLobby: sess_state.current_lobby,
         roles: roles_to_tachyon(user.roles)
       }
     }
+
+    if sess_state.current_battle do
+      put_in(event, [:user, :currentBattle], battle_state_to_tachyon(sess_state.current_battle))
+    else
+      event
+    end
   end
 
   # Ensure a session is started for the given user id. Register both the session
@@ -906,13 +1137,22 @@ defmodule Teiserver.Player.TachyonHandler do
   # The state associated with the connected player will not match
   # the brand new session.
   defp setup_session(user) do
-    case Player.SessionSupervisor.start_session(user) do
+    case SessionSupervisor.start_session(user) do
       {:ok, session_pid} ->
-        {:ok, _} = Player.Registry.register_and_kill_existing(user.id)
-        {:ok, session_pid, %{party: nil, invited_to_parties: []}}
+        {:ok, _pid} = Registry.register_and_kill_existing(user.id)
+
+        self_state = %{
+          party: nil,
+          invited_to_parties: [],
+          current_lobby: nil,
+          current_battle: nil,
+          matchmaking: :no_matchmaking
+        }
+
+        {:ok, session_pid, self_state}
 
       {:error, {:already_started, pid}} ->
-        case Player.Session.replace_connection(pid, self()) do
+        case Session.replace_connection(pid, self()) do
           # This can happen when the session dies/terminate between the
           # start_session and the replace_connection. In which case, try again.
           # When a user disconnect and immediately reconnect it can happen
@@ -922,7 +1162,7 @@ defmodule Teiserver.Player.TachyonHandler do
 
           {:ok, old_conn_pid, sess_state} ->
             force_disconnect(old_conn_pid)
-            {:ok, _} = Player.Registry.register_and_kill_existing(user.id)
+            {:ok, _pid} = Registry.register_and_kill_existing(user.id)
             {:ok, pid, sess_state}
         end
     end
@@ -935,6 +1175,9 @@ defmodule Teiserver.Player.TachyonHandler do
 
       {:party, party_id, sender_id} ->
         %{type: :party, partyId: party_id, userId: to_string(sender_id)}
+
+      {:lobby, lobby_id, sender_id} ->
+        %{type: :lobby, lobbyId: lobby_id, userId: to_string(sender_id)}
     end
   end
 
@@ -943,13 +1186,16 @@ defmodule Teiserver.Player.TachyonHandler do
       "player" ->
         case Integer.parse(target["userId"]) do
           {user_id, ""} -> {:ok, {:player, user_id}}
-          _ -> {:error, :invalid_recipient}
+          _other -> {:error, :invalid_recipient}
         end
 
       "party" ->
         {:ok, :party}
 
-      _ ->
+      "lobby" ->
+        {:ok, :lobby}
+
+      _other ->
         {:error, :invalid_recipient}
     end
   end
@@ -971,7 +1217,7 @@ defmodule Teiserver.Player.TachyonHandler do
     case Integer.parse(marker) do
       {m, ""} -> {:marker, m}
       # invalid markers won't be found in the queue
-      _ -> {:marker, :invalid}
+      _other -> {:marker, :invalid}
     end
   end
 
@@ -980,21 +1226,21 @@ defmodule Teiserver.Player.TachyonHandler do
     case status do
       "missing" -> :missing
       "downloading" -> :downloading
-      "ready" -> :ready
+      "complete" -> :complete
     end
   end
 
-  @spec get_user(String.t()) :: {:ok, T.user()} | {:error, :invalid_user}
+  @spec get_user(String.t()) :: {:ok, User.t()} | {:error, :invalid_user}
   defp get_user(raw_id) do
     with {:ok, user_id} <- TachyonParser.parse_user_id(raw_id),
          user when not is_nil(user) <- Account.get_user(user_id) do
       {:ok, user}
     else
-      _ -> {:error, :invalid_user}
+      _other -> {:error, :invalid_user}
     end
   end
 
-  @spec get_user_friends(T.userid()) ::
+  @spec get_user_friends(User.id()) ::
           {friends :: [term()], incoming :: [term()], outgoing :: [term()]}
   def get_user_friends(user_id) do
     epoch = ~N[1970-01-01 00:00:00]
@@ -1033,6 +1279,7 @@ defmodule Teiserver.Player.TachyonHandler do
             joinedAt: DateTime.to_unix(m.joined_at, :microsecond)
           }
         end),
+      maxMembers: party_state.max_members,
       invited:
         Enum.map(party_state.invited, fn {_id, m} ->
           %{
@@ -1040,6 +1287,76 @@ defmodule Teiserver.Player.TachyonHandler do
             invitedAt: DateTime.to_unix(m.invited_at, :microsecond)
           }
         end)
+    }
+  end
+
+  defp matchmaking_state_to_tachyon(:no_matchmaking), do: %{state: :no_matchmaking}
+
+  defp matchmaking_state_to_tachyon({:searching, %PT.MmSearchingState{} = searching}) do
+    %{
+      state: :queuing,
+      queues: Enum.map(searching.joined_queues, &queue_ref_to_tachyon/1)
+    }
+  end
+
+  defp matchmaking_state_to_tachyon({:pairing, %PT.MmPairingState{} = pairing}) do
+    queue =
+      pairing.paired_queue
+      |> queue_ref_to_tachyon()
+      |> Map.merge(%{
+        timeoutAt: DateTime.to_unix(pairing.timeout_at, :microsecond),
+        hasAlreadyReadied: pairing.readied?
+      })
+
+    %{
+      state: :found,
+      queue: queue,
+      otherQueues: Enum.map(pairing.frozen_queues, &queue_ref_to_tachyon/1)
+    }
+  end
+
+  defp queue_ref_to_tachyon({queue_id, version}), do: %{id: queue_id, version: version}
+
+  def battle_state_to_tachyon(nil), do: nil
+
+  def battle_state_to_tachyon(%PT.BattleState{} = battle) do
+    %{
+      battleId: battle.id,
+      username: battle.username,
+      password: battle.password,
+      ips: battle.ips,
+      port: battle.port,
+      engine: %{version: battle.engine.version},
+      game: %{springName: battle.game.spring_name},
+      map: %{springName: battle.map.spring_name}
+    }
+  end
+
+  defp battle_ended_to_tachyon(data) do
+    %{
+      battleId: data.battle_id,
+      players:
+        Enum.map(data.players, fn p ->
+          %{
+            userId: to_string(p.user_id),
+            name: p.name,
+            allyTeam: to_string(p.ally_team),
+            team: to_string(p.team),
+            player: to_string(p.player)
+          }
+        end),
+      bots:
+        Enum.map(data.bots, fn bot ->
+          %{
+            shortName: bot.ai_short_name,
+            allyTeam: to_string(bot.ally_team),
+            team: to_string(bot.team),
+            player: to_string(bot.player)
+          }
+        end),
+      spectators:
+        Enum.map(data.spectators, fn s -> %{userId: to_string(s.user_id), name: s.name} end),
+      winningAllyTeamIds: Enum.map(data.winning_ally_team_ids, &to_string/1)
     }
   end
 
@@ -1054,51 +1371,13 @@ defmodule Teiserver.Player.TachyonHandler do
         "Moderator" -> "moderator"
         "Caster" -> "tournament_caster"
         "Tournament winner" -> "tournament_winner"
-        _ -> nil
+        _other -> nil
       end
     end)
     |> Enum.reject(&is_nil/1)
   end
 
-  defp ally_team_config_from_tachyon(data) do
-    keys = [
-      {"maxTeams", :max_teams},
-      {"startBox", :start_box, &start_box_from_tachyon/1},
-      {"teams", :teams, &teams_from_tachyon/1}
-    ]
-
-    Enum.map(data, fn d -> Enum.reduce(keys, %{}, &convert_key(&1, d, &2)) end)
-  end
-
-  defp start_box_from_tachyon(data) do
-    keys = [{"top", :top}, {"bottom", :bottom}, {"left", :left}, {"right", :right}]
-    Enum.reduce(keys, %{}, &convert_key(&1, data, &2))
-  end
-
-  # util function to convert keys in a map, with a possible transformation for the val
-  defp convert_key(key_spec, data, map) do
-    case key_spec do
-      {from_k, to_k} ->
-        if is_map_key(data, from_k) do
-          Map.put(map, to_k, Map.get(data, from_k))
-        else
-          map
-        end
-
-      {from_k, to_k, f} ->
-        if is_map_key(data, from_k) do
-          Map.put(map, to_k, f.(Map.get(data, from_k)))
-        else
-          map
-        end
-    end
-  end
-
-  defp teams_from_tachyon(data) do
-    Enum.map(data, fn d -> %{max_players: d["maxPlayers"]} end)
-  end
-
-  defp lobby_details_to_tachyon(details) do
+  defp lobby_details_to_tachyon(%LT.Details{} = details) do
     mappings = %{
       id: :id,
       players: {:players, &player_updates_to_tachyon/1},
@@ -1110,8 +1389,18 @@ defmodule Teiserver.Player.TachyonHandler do
       name: :name,
       map_name: :mapName,
       ally_team_config: {:allyTeamConfig, &ally_team_config_to_tachyon/1},
+      boss_enabled?: :areBossesEnabled,
+      bosses:
+        {:bosses,
+         fn bs ->
+           Enum.reduce(bs, %{}, fn id, acc -> Map.put(acc, to_string(id), %{}) end)
+         end},
+      game_options: {:gameOptions, &game_options_to_tachyon/1},
+      tags: :tags,
       engine_version: :engineVersion,
-      game_version: :gameVersion
+      game_version: :gameVersion,
+      current_vote: {:currentVote, &vote_to_tachyon/1},
+      vote_history: {:voteHistory, &vote_history_to_tachyon/1}
     }
 
     Collections.transform_map(details, mappings)
@@ -1128,10 +1417,19 @@ defmodule Teiserver.Player.TachyonHandler do
          %{id: :id, started_at: {:startedAt, &DateTime.to_unix(&1, :microsecond)}}},
       name: :name,
       map_name: :mapName,
-      ally_team_config: {:allyTeamConfig, &ally_team_config_to_tachyon/1}
+      ally_team_config: {:allyTeamConfig, &ally_team_config_to_tachyon/1},
+      bosses: :bosses,
+      current_vote: {:currentVote, &vote_to_tachyon/1},
+      vote_history: {:voteHistory, &vote_history_to_tachyon/1},
+      game_options: {:gameOptions, &game_options_to_tachyon/1},
+      tags: :tags
     }
 
-    Map.merge(%{id: lobby_id}, Collections.transform_map(update_map, mappings))
+    data = Collections.transform_map(update_map, mappings)
+
+    if data == %{},
+      do: %{},
+      else: Map.put(data, :id, lobby_id)
   end
 
   defp player_updates_to_tachyon(nil), do: nil
@@ -1217,7 +1515,70 @@ defmodule Teiserver.Player.TachyonHandler do
     end
   end
 
+  defp game_options_to_tachyon(options) do
+    Enum.map(options, fn
+      {k, nil} -> {k, nil}
+      {k, v} -> {k, %{value: v}}
+    end)
+    |> Enum.into(%{})
+  end
+
+  defp vote_to_tachyon(nil), do: nil
+
+  defp vote_to_tachyon(vote) do
+    mapping = %{
+      id: :id,
+      action: {:action, &vote_action_to_tachyon/1},
+      initiator: {:initiator, &to_string/1},
+      voters: :voters,
+      until: {:until, &DateTime.to_unix(&1, :microsecond)},
+      quorum: :quorum,
+      majority: :majority
+    }
+
+    Map.update!(vote, :voters, fn vs ->
+      for {v_id, v} <- vs, into: %{} do
+        {to_string(v_id), %{vote: v}}
+      end
+    end)
+    |> Collections.transform_map(mapping)
+  end
+
+  defp vote_history_to_tachyon(history) do
+    mapping = %{
+      outcome: :outcome,
+      finished_at: {:finishedAt, &DateTime.to_unix(&1, :microsecond)},
+      vote: {:vote, &vote_action_to_tachyon/1}
+    }
+
+    for {id, record} <- history, into: %{} do
+      {id, Collections.transform_map(record, mapping)}
+    end
+  end
+
+  defp vote_action_to_tachyon(action) do
+    case action do
+      {:change_map, name} ->
+        %{type: :changeMap, newMapName: name}
+
+      {:appoint_boss, boss_id} ->
+        %{type: :appointBoss, bossId: to_string(boss_id)}
+
+      {:kickban, user_id, nil} ->
+        %{type: :kickban, userId: to_string(user_id)}
+
+      {:kickban, user_id, ban_until} ->
+        %{
+          type: :kickban,
+          userId: to_string(user_id),
+          banUntil: DateTime.to_unix(ban_until, :microsecond)
+        }
+    end
+  end
+
   # handle partial overview object
+  defp lobby_overview_to_tachyon(_lobby_id, nil), do: nil
+
   defp lobby_overview_to_tachyon(lobby_id, overview) do
     mapping_spec = %{
       name: :name,
@@ -1226,8 +1587,14 @@ defmodule Teiserver.Player.TachyonHandler do
       map_name: :mapName,
       engine_version: :engineVersion,
       game_version: :gameVersion,
+      boss_enabled?: :areBossesEnabled,
+      tags: :tags,
       current_battle:
-        {:currentBattle, %{started_at: {:startedAt, &DateTime.to_unix(&1, :microsecond)}}}
+        {:currentBattle,
+         %{
+           id: :id,
+           started_at: {:startedAt, &DateTime.to_unix(&1, :microsecond)}
+         }}
     }
 
     base =
@@ -1250,5 +1617,55 @@ defmodule Teiserver.Player.TachyonHandler do
     else
       %{}
     end
+  end
+
+  defp parse_ban_until(nil), do: nil
+
+  defp parse_ban_until(ts) do
+    case DateTime.from_unix(ts, :microsecond) do
+      {:ok, dt} -> if DateTime.compare(dt, DateTime.utc_now()) == :gt, do: dt, else: nil
+      _error -> nil
+    end
+  end
+
+  defp check_reporting_allowed(user_id) do
+    if Account.restricted?(user_id, "Reporting") do
+      {:error, :restricted}
+    else
+      :ok
+    end
+  end
+
+  defp parse_report_type(type) do
+    if Enum.any?(ReportLib.types(), fn {_label, value, _icon} -> value == type end) do
+      {:ok, type}
+    else
+      {:error, :unknown_report_type}
+    end
+  end
+
+  defp parse_report_targets([], _reporter_id), do: {:error, :no_targets}
+
+  defp parse_report_targets(raw_ids, reporter_id) do
+    users = Enum.map(raw_ids, &get_user/1)
+
+    if Enum.any?(users, &match?({:error, _}, &1)) do
+      {:error, :unknown_user}
+    else
+      target_ids = users |> Enum.map(fn {:ok, user} -> user.id end) |> Enum.uniq()
+
+      if reporter_id in target_ids do
+        {:error, :self_report}
+      else
+        {:ok, target_ids}
+      end
+    end
+  end
+
+  defp clamp_extra_text(nil), do: nil
+
+  # postgres counts varchar length in code points, not graphemes
+  defp clamp_extra_text(text) do
+    text |> String.codepoints() |> Enum.take(@extra_text_max_length) |> Enum.join()
   end
 end

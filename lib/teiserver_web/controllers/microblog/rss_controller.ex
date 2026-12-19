@@ -1,7 +1,7 @@
 defmodule TeiserverWeb.Microblog.RssController do
-  use TeiserverWeb, :controller
+  alias Teiserver.Helper.DateHelper
   alias Teiserver.Microblog
-  alias Teiserver.Helper.TimexHelper
+  use TeiserverWeb, :controller
 
   plug :put_layout, false
   plug :put_root_layout, false
@@ -24,7 +24,7 @@ defmodule TeiserverWeb.Microblog.RssController do
     last_build_date =
       posts
       |> Enum.map(fn p -> p.updated_at end)
-      |> Enum.sort_by(fn v -> v end, &TimexHelper.greater_than/2)
+      |> Enum.sort_by(fn v -> v end, &DateHelper.greater_than/2)
       |> hd()
 
     conn
@@ -52,7 +52,7 @@ defmodule TeiserverWeb.Microblog.RssController do
     last_build_date =
       posts
       |> Enum.map(fn p -> p.updated_at end)
-      |> Enum.sort_by(fn v -> v end, &TimexHelper.greater_than/2)
+      |> Enum.sort_by(fn v -> v end, &DateHelper.greater_than/2)
       |> hd()
 
     conn

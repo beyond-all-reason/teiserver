@@ -1,17 +1,29 @@
 defmodule TeiserverWeb.Moderation.ActionController do
   @moduledoc false
+
+  alias Teiserver.Account
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.UserLib
+  alias Teiserver.Bridge.DiscordBridgeBot
+  alias Teiserver.Communication
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Logging
+  alias Teiserver.Moderation
+  alias Teiserver.Moderation.Action
+  alias Teiserver.Moderation.ActionLib
+  alias Teiserver.Moderation.RefreshUserRestrictionsTask
+  alias Teiserver.Moderation.ReportLib
+
   use TeiserverWeb, :controller
 
-  alias Teiserver.Logging
-  alias Teiserver.{Account, Moderation, Communication}
-  alias Teiserver.Moderation.{Action, ActionLib, ReportLib}
   import Teiserver.Logging.Helpers, only: [add_audit_log: 3]
   import Teiserver.Helper.StringHelper, only: [get_hash_id: 1]
 
   plug Bodyguard.Plug.Authorize,
-    policy: Teiserver.Moderation.Action,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
+    policy: Action,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Auth, :current_user}
 
   plug(AssignPlug,
     site_menu_active: "moderation",
@@ -20,12 +32,11 @@ defmodule TeiserverWeb.Moderation.ActionController do
 
   plug TeiserverWeb.Plugs.PaginationParams
 
-  plug :add_breadcrumb, name: "Moderation", url: "/teiserver"
   plug :add_breadcrumb, name: "Actions", url: "/teiserver/actions"
 
   @spec index(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def index(conn, params) do
-    page = params["page"] - 1
+    page = params["page"]
     limit = params["limit"]
 
     search_args = extract_search_params(params)
@@ -51,6 +62,13 @@ defmodule TeiserverWeb.Moderation.ActionController do
     |> assign(:current_count, Enum.count(actions))
     |> assign(:params, Map.put(params, "limit", limit))
     |> render("index.html")
+  end
+
+  @spec search(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  def search(conn, params) do
+    conn
+    |> assign(:show_search, true)
+    |> index(params)
   end
 
   defp extract_search_params(params) do
@@ -87,6 +105,16 @@ defmodule TeiserverWeb.Moderation.ActionController do
         preload: [:target]
       )
 
+    reports =
+      Moderation.list_reports(
+        search: [
+          result_id: action.id
+        ],
+        order_by: "Oldest first"
+      )
+
+    report_links = Enum.map(reports, &format_discord_link/1)
+
     logs =
       Logging.list_audit_logs(
         search: [
@@ -106,19 +134,27 @@ defmodule TeiserverWeb.Moderation.ActionController do
     |> insert_recently(conn)
 
     conn
-    |> assign(:use_discord, Communication.DiscordChannelLib.use_discord?())
-    |> assign(:guild_id, Communication.DiscordChannelLib.get_guild_id())
+    |> assign(:use_discord, Communication.use_discord?())
+    |> assign(:guild_id, Communication.get_guild_id())
     |> assign(
       :channel,
-      Communication.DiscordChannelLib.get_discord_channel("Public moderation log")
+      Communication.get_discord_channel("Public moderation log")
     )
     |> assign(:action, action)
     |> assign(:logs, logs)
+    |> assign(:report_links, report_links)
     |> add_breadcrumb(
       name: "Show: #{action.target.name} - #{Enum.join(action.restrictions, ", ")}",
       url: conn.request_path
     )
     |> render("show.html")
+  end
+
+  @spec format_discord_link(Moderation.Report.t()) :: String.t()
+  def format_discord_link(report) do
+    channel = DiscordBridgeBot.get_channel_for_report_type(report.type)
+
+    "https://discord.com/channels/#{Communication.get_guild_id()}/#{channel}/#{report.discord_message_id}"
   end
 
   @spec new_with_user(Plug.Conn.t(), map()) :: Plug.Conn.t()
@@ -131,7 +167,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
         %{"teiserver_user" => userid_str} ->
           cond do
             Integer.parse(userid_str) != :error ->
-              {user_id, _} = Integer.parse(userid_str)
+              {user_id, _rest} = Integer.parse(userid_str)
               Account.get_user(user_id)
 
             get_hash_id(userid_str) != nil ->
@@ -142,7 +178,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
               nil
           end
 
-        _ ->
+        _other ->
           nil
       end
 
@@ -154,10 +190,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
         |> render("new_select.html")
 
       user ->
-        changeset =
-          Moderation.change_action(%Action{
-            score_modifier: 0
-          })
+        changeset = Moderation.change_action(%Action{})
 
         reports =
           Moderation.list_reports(
@@ -166,7 +199,10 @@ defmodule TeiserverWeb.Moderation.ActionController do
               no_result: true,
               closed: false,
               inserted_after:
-                Timex.shift(Timex.now(), days: -ReportLib.get_outstanding_report_max_days())
+                DateTime.shift(
+                  DateTime.utc_now(),
+                  day: -ReportLib.get_outstanding_report_max_days()
+                )
             ],
             preload: [:reporter],
             order_by: "Newest first",
@@ -188,7 +224,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
         |> assign(:reports, reports)
         |> assign(:past_actions, past_actions)
         |> assign(:selected_report_ids, [])
-        |> assign(:restrictions_lists, Teiserver.Account.UserLib.list_restrictions())
+        |> assign(:restrictions_lists, UserLib.list_restrictions())
         |> add_breadcrumb(name: "New action for #{user.name}", url: conn.request_path)
         |> render("new_with_user.html")
     end
@@ -208,6 +244,17 @@ defmodule TeiserverWeb.Moderation.ActionController do
   def create(conn, %{"action" => action_params}) do
     user = Account.get_user(action_params["target_id"])
 
+    expires_string = action_params["expires"] || ""
+
+    expires =
+      case DateHelper.human_input_to_datetime(expires_string) do
+        {:ok, expires_datetime} ->
+          expires_datetime
+
+        nil ->
+          action_params["expires"]
+      end
+
     restrictions =
       action_params["restrictions"]
       |> Map.values()
@@ -215,7 +262,8 @@ defmodule TeiserverWeb.Moderation.ActionController do
 
     action_params =
       Map.merge(action_params, %{
-        "restrictions" => restrictions
+        "restrictions" => restrictions,
+        "expires" => expires
       })
 
     report_ids =
@@ -226,7 +274,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
 
     case Moderation.create_action(action_params) do
       {:ok, action} ->
-        Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(action.target_id)
+        RefreshUserRestrictionsTask.refresh_user(action.target_id)
         ActionLib.maybe_create_discord_post(action)
 
         if not Enum.empty?(report_ids) do
@@ -242,7 +290,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
 
         conn
         |> put_flash(:info, "Action created successfully.")
-        |> redirect(to: Routes.moderation_action_path(conn, :index))
+        |> redirect(to: ~p"/moderation/action")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         reports =
@@ -251,7 +299,10 @@ defmodule TeiserverWeb.Moderation.ActionController do
               target_id: user.id,
               no_result: true,
               inserted_after:
-                Timex.shift(Timex.now(), days: -ReportLib.get_outstanding_report_max_days())
+                DateTime.shift(
+                  DateTime.utc_now(),
+                  day: -ReportLib.get_outstanding_report_max_days()
+                )
             ],
             preload: [:reporter],
             order_by: "Newest first",
@@ -272,7 +323,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
         |> assign(:changeset, changeset)
         |> assign(:reports, reports)
         |> assign(:selected_report_ids, report_ids)
-        |> assign(:restrictions_lists, Teiserver.Account.UserLib.list_restrictions())
+        |> assign(:restrictions_lists, UserLib.list_restrictions())
         |> assign(:past_actions, past_actions)
         |> add_breadcrumb(name: "New action for #{user.name}", url: conn.request_path)
         |> render("new_with_user.html")
@@ -288,7 +339,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
     conn
     |> assign(:action, action)
     |> assign(:changeset, changeset)
-    |> assign(:restrictions_lists, Teiserver.Account.UserLib.list_restrictions())
+    |> assign(:restrictions_lists, UserLib.list_restrictions())
     |> add_breadcrumb(name: "Edit: #{action.target.name}", url: conn.request_path)
     |> render("edit.html")
   end
@@ -311,20 +362,20 @@ defmodule TeiserverWeb.Moderation.ActionController do
       {:ok, _action} ->
         action = Moderation.get_action!(id, preload: [:target])
 
-        Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(action.target_id)
+        RefreshUserRestrictionsTask.refresh_user(action.target_id)
         ActionLib.maybe_update_discord_post(action)
 
         add_audit_log(conn, "Moderation:Action updated", %{action_id: action.id})
 
         conn
         |> put_flash(:info, "Action updated successfully.")
-        |> redirect(to: Routes.moderation_action_path(conn, :show, action.id))
+        |> redirect(to: ~p"/moderation/action/#{action.id}")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         conn
         |> assign(:action, action)
         |> assign(:changeset, changeset)
-        |> assign(:restrictions_lists, Teiserver.Account.UserLib.list_restrictions())
+        |> assign(:restrictions_lists, UserLib.list_restrictions())
         |> render("edit.html")
     end
   end
@@ -341,21 +392,21 @@ defmodule TeiserverWeb.Moderation.ActionController do
         {:error, "no message_id"}
       end
 
-    Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(action.target_id)
+    RefreshUserRestrictionsTask.refresh_user(action.target_id)
 
     case update_result do
-      {:error, _} ->
+      {:error, _changeset} ->
         ActionLib.maybe_create_discord_post(action)
         add_audit_log(conn, "Moderation:Action re_posted", %{action_id: action.id})
 
         conn
         |> put_flash(:info, "Action re-posted.")
-        |> redirect(to: Routes.moderation_action_path(conn, :show, action.id))
+        |> redirect(to: ~p"/moderation/action/#{action.id}")
 
-      {:ok, _} ->
+      {:ok, _action} ->
         conn
         |> put_flash(:info, "Action updated.")
-        |> redirect(to: Routes.moderation_action_path(conn, :show, action.id))
+        |> redirect(to: ~p"/moderation/action/#{action.id}")
     end
   end
 
@@ -363,27 +414,21 @@ defmodule TeiserverWeb.Moderation.ActionController do
   def halt(conn, %{"id" => id}) do
     action = Moderation.get_action!(id)
 
-    case Moderation.update_action(action, %{"expires" => Timex.now()}) do
+    case Moderation.update_action(action, %{"expires" => DateTime.utc_now()}) do
       {:ok, _action} ->
         add_audit_log(conn, "Moderation:Action halted", %{action_id: action.id})
         ActionLib.maybe_update_discord_post(action)
-        Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(action.target_id)
+        RefreshUserRestrictionsTask.refresh_user(action.target_id)
 
         conn
         |> put_flash(:info, "Action halted.")
-        |> redirect(to: Routes.moderation_action_path(conn, :show, action.id))
+        |> redirect(to: ~p"/moderation/action/#{action.id}")
     end
   end
 
   @spec delete(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def delete(conn, %{"id" => id}) do
     action = Moderation.get_action!(id)
-
-    # Update any reports which were assigned to this
-    # action.report_groups
-    # |> Enum.each(fn report ->
-    #   Moderation.update_report(report, %{result_id: nil})
-    # end)
 
     Moderation.delete_action(action)
 
@@ -392,13 +437,13 @@ defmodule TeiserverWeb.Moderation.ActionController do
     end
 
     action_map =
-      Map.take(action, ~w(target_id reason restrictions score_modifier expires hidden)a)
+      Map.take(action, ~w(target_id reason restrictions expires hidden)a)
 
     add_audit_log(conn, "Moderation:Action deleted", %{action: action_map})
-    Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(action.target_id)
+    RefreshUserRestrictionsTask.refresh_user(action.target_id)
 
     conn
     |> put_flash(:info, "Action deleted.")
-    |> redirect(to: Routes.moderation_action_path(conn, :index))
+    |> redirect(to: ~p"/moderation/action")
   end
 end

@@ -1,9 +1,10 @@
 defmodule Teiserver.Account.TOTPLibTest do
-  use Teiserver.DataCase, async: false
-
-  alias Teiserver.Account.{TOTPLib, TOTP}
-  alias Central.Helpers.GeneralTestLib
   alias NimbleTOTP
+  alias Teiserver.Account.TOTP
+  alias Teiserver.Account.TOTPLib
+  alias Teiserver.Helpers.GeneralTestLib
+
+  use Teiserver.DataCase, async: false
 
   defp users(_context) do
     user_with_totp = GeneralTestLib.make_user(%{name: "has_totp"})
@@ -112,7 +113,6 @@ defmodule Teiserver.Account.TOTPLibTest do
 
     test "generates new secret if not set", %{user_without_totp: user} do
       {:new, secret} = TOTPLib.get_or_generate_secret(user.id)
-      assert secret != nil
       assert String.length(secret) > 0
     end
   end

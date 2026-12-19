@@ -5,24 +5,30 @@ defmodule Teiserver.Autohost.TachyonHandler do
   This is treated separately from a player connection because they fulfill
   very different roles, have very different behaviour and states.
   """
+  alias Teiserver.Account.User
   alias Teiserver.Autohost.Session
+  alias Teiserver.Autohost.SessionSupervisor
   alias Teiserver.Bot.Bot
-  alias Teiserver.Data.Types, as: T
-  alias Teiserver.Helpers.{TachyonParser, Collections}
-  alias Teiserver.Tachyon.{Handler, Schema, Transport}
+  alias Teiserver.Helpers.Collections
+  alias Teiserver.Helpers.TachyonParser
+  alias Teiserver.Tachyon.Handler
+  alias Teiserver.Tachyon.Schema
+  alias Teiserver.Tachyon.Transport
   alias Teiserver.TachyonBattle
+  alias TeiserverWeb.Tachyon.Versioning
 
   require Logger
   @behaviour Handler
 
   @type state :: %{
           autohost: Bot.t(),
+          version: Versioning.version(),
           session_pid: pid(),
           state: :handshaking | :connected
         }
 
-  def start_battle(conn_pid, battle_id, start_script) do
-    send(conn_pid, {:start_battle, battle_id, start_script})
+  def start_battle(conn_pid, battle_id, start_script, cb_state) do
+    send(conn_pid, {:start_battle, battle_id, start_script, cb_state})
   end
 
   @spec subscribe_updates(pid(), DateTime.t()) :: :ok | {:error, reason :: term()}
@@ -46,27 +52,37 @@ defmodule Teiserver.Autohost.TachyonHandler do
     end
   catch
     # in case the connection is terminating midway
-    :exit, {:normal, _} -> :ok
+    :exit, {:normal, _details} ->
+      :ok
+
+    :exit, {{:shutdown, reason}, _mfa} when reason in [:peer_closed, :local_closed] ->
+      :ok
   end
 
   @doc """
   send a message to the autohost with the given pid
   """
-  @spec send_message(pid(), reference(), %{battle_id: TachyonBattle.id(), message: String.t()}) ::
+  @spec send_message(pid(), term(), %{battle_id: TachyonBattle.id(), message: String.t()}) ::
           :ok
-  def send_message(conn_pid, ref, payload) when is_pid(conn_pid) do
-    send(conn_pid, {:send_message, ref, payload})
+  def send_message(conn_pid, cb_state, payload) when is_pid(conn_pid) do
+    send(conn_pid, {:send_message, cb_state, payload})
   end
 
-  @spec kill_battle(pid(), reference(), TachyonBattle.id()) :: :ok | {:error, reason :: term()}
-  def kill_battle(conn_pid, ref, battle_id) when is_pid(conn_pid) do
-    send(conn_pid, {:kill_battle, ref, battle_id})
+  @spec kill_battle(pid(), term(), TachyonBattle.id()) :: :ok | {:error, reason :: term()}
+  def kill_battle(conn_pid, cb_state, battle_id) when is_pid(conn_pid) do
+    send(conn_pid, {:kill_battle, cb_state, battle_id})
+  end
+
+  @spec add_player(pid(), term(), TachyonBattle.Types.add_player_data()) ::
+          :ok | {:error, reason :: term()}
+  def add_player(conn_pid, cb_state, add_data) do
+    send(conn_pid, {:add_player, cb_state, add_data})
   end
 
   @impl Handler
   def connect(conn) do
     autohost = conn.assigns[:token].bot
-    {:ok, %{autohost: autohost, state: :handshaking}}
+    {:ok, %{autohost: autohost, version: conn.assigns.tachyon_version, state: :handshaking}}
   end
 
   @impl Handler
@@ -74,7 +90,7 @@ defmodule Teiserver.Autohost.TachyonHandler do
   def init(state) do
     Logger.metadata(actor_type: :autohost_conn, actor_id: state.autohost.id)
 
-    case Teiserver.Autohost.SessionSupervisor.start_session(state.autohost, self()) do
+    case SessionSupervisor.start_session(state.autohost, self()) do
       {:ok, session_pid} ->
         state = Map.put(state, :session_pid, session_pid)
         {:ok, state}
@@ -85,8 +101,8 @@ defmodule Teiserver.Autohost.TachyonHandler do
     end
   end
 
-  @impl true
-  def handle_info({:start_battle, battle_id, start_script}, state) do
+  @impl Handler
+  def handle_info({:start_battle, battle_id, start_script, cb_state}, state) do
     mappings = %{
       engine_version: :engineVersion,
       game_name: :gameName,
@@ -95,8 +111,12 @@ defmodule Teiserver.Autohost.TachyonHandler do
       ally_teams:
         {:allyTeams,
          %{
-           teams: {:teams, %{players: {:players, &player_to_tachyon/1}}}
+           teams:
+             {:teams,
+              %{players: {:players, &player_to_tachyon/1}, bots: {:bots, &bot_to_tachyon/1}}},
+           start_box: {:startBox, %{top: :top, left: :left, bottom: :bottom, right: :right}}
          }},
+      game_options: :gameOptions,
       spectators: {:spectators, &player_to_tachyon/1}
     }
 
@@ -106,7 +126,7 @@ defmodule Teiserver.Autohost.TachyonHandler do
       |> Collections.remove_nil_vals()
       |> Map.put(:battleId, battle_id)
 
-    opts = [cb_state: battle_id]
+    opts = [cb_state: cb_state]
     {:request, "autohost/start", start_script, opts, state}
   end
 
@@ -119,6 +139,19 @@ defmodule Teiserver.Autohost.TachyonHandler do
   def handle_info({:kill_battle, ref, battle_id}, state) do
     opts = [cb_state: ref]
     {:request, "autohost/kill", %{battleId: battle_id}, opts, state}
+  end
+
+  def handle_info({:add_player, ref, data}, state) do
+    mappings = %{
+      battle_id: "battleId",
+      user_id: {"userId", &to_string/1},
+      name: "name",
+      password: "password"
+    }
+
+    tachyon_data = Collections.transform_map(data, mappings)
+    opts = [cb_state: ref]
+    {:request, "autohost/addPlayer", tachyon_data, opts, state}
   end
 
   def handle_info(_msg, state) do
@@ -145,7 +178,7 @@ defmodule Teiserver.Autohost.TachyonHandler do
     {:ok, state}
   end
 
-  def handle_command("autohost/status", "event", _, msg, state) do
+  def handle_command("autohost/status", "event", _msg_id, msg, state) do
     %{"data" => %{"maxBattles" => max_battles, "currentBattles" => current}} = msg
     Session.update_capacity(state.session_pid, max_battles, current)
     state = %{state | state: :connected}
@@ -191,36 +224,16 @@ defmodule Teiserver.Autohost.TachyonHandler do
     {:error_response, :command_unimplemented, state}
   end
 
-  @impl true
+  @impl Handler
   def handle_response("autohost/start", _battle_id, _resp, state) when state.session_pid == nil,
     do: {:ok, state}
 
-  def handle_response("autohost/start", battle_id, response, state) do
-    resp =
-      case response do
-        %{"status" => "failed", "reason" => reason} ->
-          msg =
-            case response["details"] do
-              nil -> reason
-              details -> "#{reason} - #{details}"
-            end
-
-          Logger.error("failed to start a battle: #{msg}")
-          {:error, msg}
-
-        %{"status" => "success", "data" => data} ->
-          {:ok, %{ips: data["ips"], port: data["port"]}}
-      end
-
-    Session.reply_start_battle(state.session_pid, battle_id, resp)
-    {:ok, state}
-  end
-
-  def handle_response("autohost/sendMessage", ref, response, state) do
+  def handle_response("autohost/" <> command, cb_state, response, state)
+      when command in ["start", "sendMessage", "kill", "addPlayer"] do
     resp =
       case response["status"] do
         "success" ->
-          :ok
+          parse_response(command, response["data"])
 
         "failed" ->
           err = response["reason"]
@@ -231,35 +244,16 @@ defmodule Teiserver.Autohost.TachyonHandler do
           end
       end
 
-    Session.reply_send_message(state.session_pid, ref, resp)
-    {:ok, state}
-  end
-
-  def handle_response("autohost/kill", ref, response, state) do
-    resp =
-      case response["status"] do
-        "success" ->
-          :ok
-
-        "failed" ->
-          err = response["reason"]
-
-          case Map.get(response, "details") do
-            nil -> {:error, err}
-            details -> {:error, "#{err} - #{details}"}
-          end
-      end
-
-    Session.reply_kill_battle(state.session_pid, ref, resp)
+    Session.async_reply(state.session_pid, cb_state, resp)
     {:ok, state}
   end
 
   @type update_event_data ::
-          {:player_joined, %{user_id: T.userid(), player_number: integer()}}
-          | {:player_left, %{user_id: T.userid(), reason: :lost_connection | :left | :kicked}}
-          | {:player_defeated, %{user_id: T.userid()}}
+          {:player_joined, %{user_id: User.id(), player_number: integer()}}
+          | {:player_left, %{user_id: User.id(), reason: :lost_connection | :left | :kicked}}
+          | {:player_defeated, %{user_id: User.id()}}
           | :start
-          | {:finished, %{user_id: T.userid(), winning_ally_teams: nonempty_list(integer())}}
+          | {:finished, %{user_id: User.id(), winning_ally_teams: nonempty_list(integer())}}
           | {:engine_message, %{message: String.t()}}
           | {:engine_warning, %{message: String.t()}}
           | {:engine_crash, %{details: String.t() | nil}}
@@ -267,13 +261,13 @@ defmodule Teiserver.Autohost.TachyonHandler do
              %{
                destination: :allies | :all | :spectators,
                message: String.t(),
-               user_id: T.userid()
+               user_id: User.id()
              }}
-          | {:player_chat_dm, %{message: String.t(), user_id: T.userid(), to_user_id: T.userid()}}
+          | {:player_chat_dm, %{message: String.t(), user_id: User.id(), to_user_id: User.id()}}
           | :engine_quit
           | {:luamsg,
              %{
-               user_id: T.userid(),
+               user_id: User.id(),
                script: :ui | :game | :rules,
                ui_mode: :all | :allies | :spectators | nil,
                data: String.t()
@@ -366,11 +360,11 @@ defmodule Teiserver.Autohost.TachyonHandler do
           {:ok, Map.put(base, :update, update)}
 
         "engine_warning" ->
-          {:engine_warning, %{message: update["message"]}}
+          update = {:engine_warning, %{message: update["message"]}}
           {:ok, Map.put(base, :update, update)}
 
         "engine_crash" ->
-          {:engine_warning, %{details: Map.get(update, "details")}}
+          update = {:engine_crash, %{details: Map.get(update, "details")}}
           {:ok, Map.put(base, :update, update)}
 
         "engine_quit" ->
@@ -392,7 +386,9 @@ defmodule Teiserver.Autohost.TachyonHandler do
               "spectators" -> :spectators
             end
 
-          {:luamsg, %{user_id: user_id, script: script, ui_mode: ui_mode, data: update["data"]}}
+          update =
+            {:luamsg, %{user_id: user_id, script: script, ui_mode: ui_mode, data: update["data"]}}
+
           {:ok, Map.put(base, :update, update)}
       end
     end
@@ -407,4 +403,20 @@ defmodule Teiserver.Autohost.TachyonHandler do
       password: p.password
     }
   end
+
+  def bot_to_tachyon(b) when is_list(b), do: Enum.map(b, &bot_to_tachyon/1)
+
+  def bot_to_tachyon(b) do
+    %{
+      hostUserId: to_string(b.host_user_id),
+      aiShortName: b.ai_short_name,
+      name: b.name
+    }
+  end
+
+  defp parse_response("start", data) do
+    {:ok, %{ips: data["ips"], port: data["port"]}}
+  end
+
+  defp parse_response(_command, nil), do: :ok
 end

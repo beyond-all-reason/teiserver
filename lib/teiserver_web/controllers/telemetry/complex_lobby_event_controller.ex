@@ -1,7 +1,10 @@
 defmodule TeiserverWeb.Telemetry.ComplexLobbyEventController do
+  alias Teiserver.Account
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Telemetry
+  alias Teiserver.Telemetry.ComplexLobbyEventQueries
+  alias Teiserver.Telemetry.ExportComplexLobbyEventsTask
   use TeiserverWeb, :controller
-  alias Teiserver.{Telemetry, Account}
-  alias Teiserver.Telemetry.{ComplexLobbyEventQueries, ExportComplexLobbyEventsTask}
   require Logger
 
   plug(AssignPlug,
@@ -10,9 +13,10 @@ defmodule TeiserverWeb.Telemetry.ComplexLobbyEventController do
   )
 
   plug Bodyguard.Plug.Authorize,
+    fallback: TeiserverWeb.Controllers.BodyguardFallback,
     policy: Teiserver.Auth.Server,
     action: {Phoenix.Controller, :action_name},
-    user: {Teiserver.Account.AuthLib, :current_user}
+    user: {Teiserver.Account.Auth, :current_user}
 
   plug(:add_breadcrumb, name: "Telemetry", url: "/telemetry")
 
@@ -27,8 +31,8 @@ defmodule TeiserverWeb.Telemetry.ComplexLobbyEventController do
 
     between =
       case timeframe do
-        "day" -> {Timex.now() |> Timex.shift(days: -1), Timex.now()}
-        "week" -> {Timex.now() |> Timex.shift(days: -7), Timex.now()}
+        "day" -> {DateTime.shift(DateTime.utc_now(), day: -1), DateTime.utc_now()}
+        "week" -> {DateTime.shift(DateTime.utc_now(), day: -7), DateTime.utc_now()}
       end
 
     args = [
@@ -55,12 +59,12 @@ defmodule TeiserverWeb.Telemetry.ComplexLobbyEventController do
 
     start_date =
       case timeframe do
-        "Today" -> Timex.today() |> Timex.to_datetime()
-        "Yesterday" -> Timex.today() |> Timex.to_datetime() |> Timex.shift(days: -1)
-        "7 days" -> Timex.now() |> Timex.shift(days: -7)
-        "14 days" -> Timex.now() |> Timex.shift(days: -14)
-        "31 days" -> Timex.now() |> Timex.shift(days: -31)
-        _ -> Timex.now() |> Timex.shift(days: -7)
+        "Today" -> DateHelper.to_datetime(Date.utc_today())
+        "Yesterday" -> Date.utc_today() |> DateHelper.to_datetime() |> DateTime.shift(day: -1)
+        "7 days" -> DateTime.shift(DateTime.utc_now(), day: -7)
+        "14 days" -> DateTime.shift(DateTime.utc_now(), day: -14)
+        "31 days" -> DateTime.shift(DateTime.utc_now(), day: -31)
+        _other -> DateTime.shift(DateTime.utc_now(), day: -7)
       end
 
     schema_keys =
@@ -81,18 +85,23 @@ defmodule TeiserverWeb.Telemetry.ComplexLobbyEventController do
     key = Map.get(params, "key", default_key)
 
     lobby_data =
-      ComplexLobbyEventQueries.get_aggregate_detail(event_type_id, key, start_date, Timex.now())
+      ComplexLobbyEventQueries.get_aggregate_detail(
+        event_type_id,
+        key,
+        start_date,
+        DateTime.utc_now()
+      )
 
     key = Map.get(params, "key", hd(schema_keys ++ [nil]))
 
     usernames =
       if String.ends_with?(key, "id") do
         lobby_data
-        |> Enum.map(fn {userid, _} ->
+        |> Enum.map(fn {userid, _count} ->
           if userid != nil do
             case Integer.parse(userid) do
-              {n, _} -> n
-              _ -> nil
+              {n, _rest} -> n
+              _error -> nil
             end
           end
         end)

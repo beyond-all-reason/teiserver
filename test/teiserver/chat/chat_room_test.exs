@@ -1,14 +1,16 @@
 defmodule Teiserver.Chat.ChatRoomTest do
-  use Teiserver.DataCase
-
   alias Phoenix.PubSub
-  alias Teiserver.Room
   alias Teiserver.Chat
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.Room
+  alias Teiserver.Support.Polling
+
+  use Teiserver.DataCase
 
   setup do
     :ok = Supervisor.terminate_child(Teiserver.Supervisor, Teiserver.Chat.RoomSystem)
     {:ok, _pid} = Supervisor.restart_child(Teiserver.Supervisor, Teiserver.Chat.RoomSystem)
-    user = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
+    user = GeneralTestLib.make_user(%{"roles" => ["Verified"]})
 
     {:ok, user: user}
   end
@@ -121,8 +123,11 @@ defmodule Teiserver.Chat.ChatRoomTest do
 
     send(sink_task.pid, nil)
     Task.await(sink_task)
-    room = Room.get_room(name)
-    assert not MapSet.member?(room.members, 123)
+
+    Polling.poll_until(fn -> Room.get_room(name) end, fn room ->
+      not MapSet.member?(room.members, 123)
+    end)
+
     assert Room.list_rooms() == [{name, 0}]
   end
 

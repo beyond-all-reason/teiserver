@@ -1,8 +1,9 @@
 defmodule Teiserver.Telemetry.ExportComplexLobbyEventsTask do
   @moduledoc false
-  alias Teiserver.Telemetry.ComplexLobbyEvent
-  alias Teiserver.Helper.{DatePresets}
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Helper.DatePresets
   alias Teiserver.Repo
+  alias Teiserver.Telemetry.ComplexLobbyEvent
   import Ecto.Query, warn: false
   import Teiserver.Helper.QueryHelpers
 
@@ -10,13 +11,13 @@ defmodule Teiserver.Telemetry.ExportComplexLobbyEventsTask do
   def perform(%{"event_types" => event_types, "timeframe" => timeframe}) do
     {start_date, end_date} = DatePresets.parse(timeframe, "", "")
 
-    start_date = Timex.to_datetime(start_date)
-    end_date = Timex.to_datetime(end_date)
+    start_date = DateHelper.to_datetime(start_date)
+    end_date = DateHelper.to_datetime(end_date)
 
     query_client(event_types, start_date, end_date)
   end
 
-  def perform(_) do
+  def perform(_args) do
     %{}
   end
 

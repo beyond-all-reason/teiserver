@@ -1,8 +1,12 @@
 defmodule Teiserver.OAuth.ApplicationQueries do
-  use TeiserverWeb, :queries
+  @moduledoc false
+  alias Teiserver.Account.User
+  alias Teiserver.OAuth.Application
+  alias Teiserver.OAuth.CodeQueries
+  alias Teiserver.OAuth.CredentialQueries
+  alias Teiserver.OAuth.TokenQueries
 
-  alias Teiserver.OAuth.{Application, TokenQueries, CodeQueries, CredentialQueries}
-  alias Teiserver.Data.Types, as: T
+  use TeiserverWeb, :queries
 
   @doc """
   Returns the application corresponding to the given uid/client id
@@ -11,7 +15,7 @@ defmodule Teiserver.OAuth.ApplicationQueries do
   def get_application_by_uid(nil), do: nil
 
   def get_application_by_uid(uid) do
-    base_query() |> where_uid(uid) |> Repo.one()
+    applications() |> where_uid(uid) |> Repo.one()
   end
 
   @doc """
@@ -21,12 +25,9 @@ defmodule Teiserver.OAuth.ApplicationQueries do
   def get_application_by_id(nil), do: nil
 
   def get_application_by_id(id) do
-    # credo:disable-for-next-line Credo.Check.Readability.PreferImplicitTry
-    try do
-      base_query() |> preload(:owner) |> where_id(id) |> Repo.one()
-    rescue
-      Ecto.Query.CastError -> nil
-    end
+    applications() |> preload(:owner) |> where_id(id) |> Repo.one()
+  rescue
+    Ecto.Query.CastError -> nil
   end
 
   @doc """
@@ -35,8 +36,8 @@ defmodule Teiserver.OAuth.ApplicationQueries do
   need to add some pagination to that query
   """
   @spec list_applications() :: [Application.t()]
-  def list_applications() do
-    base_query() |> preload(:owner) |> Repo.all()
+  def list_applications do
+    applications() |> preload(:owner) |> Repo.all()
   end
 
   def application_allows_code?(%Application{} = app) do
@@ -77,7 +78,7 @@ defmodule Teiserver.OAuth.ApplicationQueries do
     end)
   end
 
-  def base_query() do
+  def applications do
     from app in Application, as: :app
   end
 
@@ -91,12 +92,21 @@ defmodule Teiserver.OAuth.ApplicationQueries do
       where: app.uid == ^uid
   end
 
+  def where_name_like(query, ""), do: query
+
+  def where_name_like(query, search_term) do
+    search_term = "%" <> search_term <> "%"
+
+    from [app: applications] in query,
+      where: ilike(applications.name, ^search_term)
+  end
+
   @doc """
   Returns all OAuth applications that the user has authorized (has tokens for, including expired ones).
   """
-  @spec list_authorized_applications(T.userid()) :: [Application.t()]
+  @spec list_authorized_applications(User.id()) :: [Application.t()]
   def list_authorized_applications(user_id) do
-    base_query()
+    applications()
     |> join(:left, [app], token in Teiserver.OAuth.Token,
       on: token.application_id == app.id and token.owner_id == ^user_id
     )
@@ -110,7 +120,7 @@ defmodule Teiserver.OAuth.ApplicationQueries do
   Returns the count of active tokens for each application that the user has authorized.
   Counts only the user's tokens, not all tokens for the application.
   """
-  @spec get_application_token_counts(T.userid()) :: %{
+  @spec get_application_token_counts(User.id()) :: %{
           Application.id() => non_neg_integer()
         }
   def get_application_token_counts(user_id) do
@@ -128,10 +138,10 @@ defmodule Teiserver.OAuth.ApplicationQueries do
   Deletes all tokens (access and refresh) for a specific application and user.
   Returns the count of deleted tokens.
   """
-  @spec delete_user_application_tokens(T.userid(), Application.id()) ::
+  @spec delete_user_application_tokens(User.id(), Application.id()) ::
           non_neg_integer()
   def delete_user_application_tokens(user_id, application_id) do
-    {count, _} =
+    {count, _deleted} =
       from(token in Teiserver.OAuth.Token,
         where: token.owner_id == ^user_id,
         where: token.application_id == ^application_id
@@ -145,10 +155,10 @@ defmodule Teiserver.OAuth.ApplicationQueries do
   Deletes all authorization codes for a specific application and user.
   Returns the count of deleted codes.
   """
-  @spec delete_user_application_codes(T.userid(), Application.id()) ::
+  @spec delete_user_application_codes(User.id(), Application.id()) ::
           non_neg_integer()
   def delete_user_application_codes(user_id, application_id) do
-    {count, _} =
+    {count, _deleted} =
       from(code in Teiserver.OAuth.Code,
         where: code.owner_id == ^user_id,
         where: code.application_id == ^application_id
@@ -157,4 +167,45 @@ defmodule Teiserver.OAuth.ApplicationQueries do
 
     count
   end
+
+  # Joins
+  def join_owners(query) do
+    if has_named_binding?(query, :owners) do
+      query
+    else
+      from [app: applications] in query,
+        left_join: owners in User,
+        as: :owners,
+        on: applications.owner_id == owners.id
+    end
+  end
+
+  # Loads
+  def load_owner(query) do
+    query = join_owners(query)
+
+    from [app: applications, owners: owners] in query,
+      preload: [owner: owners]
+  end
+
+  def order_by_name(query, direction \\ :asc) do
+    if direction == :asc do
+      from([app: applications] in query, order_by: [asc: applications.name])
+    else
+      from([app: applications] in query, order_by: [desc: applications.name])
+    end
+  end
+
+  def order_by_inserted_at(query, direction \\ :asc) do
+    if direction == :asc do
+      from([app: applications] in query, order_by: [asc: applications.inserted_at])
+    else
+      from([app: applications] in query, order_by: [desc: applications.inserted_at])
+    end
+  end
+
+  def order_by_from_string(query, "Alphabetical (A-Z)"), do: order_by_name(query, :asc)
+  def order_by_from_string(query, "Alphabetical (Z-A)"), do: order_by_name(query, :desc)
+  def order_by_from_string(query, "Newest first"), do: order_by_inserted_at(query, :desc)
+  def order_by_from_string(query, "Oldest first"), do: order_by_inserted_at(query, :asc)
 end

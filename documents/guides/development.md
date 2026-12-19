@@ -12,10 +12,16 @@ and [running Teiserver](#running-teiserver).
 
 ## Testing
 
-Run `mix test --exclude needs_attention`.
+To run all relevant tests use
+```bash
+mix test --exclude needs_attention
+```
+some tests can be flaky or stopped working before CI checks were added, they have been tagged with `needs_attention` and will be excluded.
 
-If you set up your environment appropriately this should never fail, if it does
-review your local environment or submit a bug.
+If you set up your environment appropriately this should never fail, if it does review your local environment or submit a bug.
+
+> [!NOTE]
+> Check [`mix test` documentation](https://hexdocs.pm/mix/Mix.Tasks.Test.html) for other useful options
 
 ## Running Teiserver
 
@@ -69,6 +75,10 @@ You should first have a oauth token available, connecting for example with
 - Plaintext: `websocat -H="Sec-WebSocket-Protocol: v0.tachyon" -H="Authorization: Bearer <token>" ws://localhost:4000/tachyon`
 - SSL: `websocat -k -H="Sec-WebSocket-Protocol: v0.tachyon" -H="Authorization: Bearer <token>" wss://localhost:8888/tachyon`
 
+### Multi-node (Pure IEX)
+
+For more information, see the [clustering guide](clustering.md).
+
 ## Configuration
 
 Most of the configuration takes place in [config/config.exs](config/config.exs),
@@ -117,7 +127,7 @@ When running locally it's likely you won't want to connect the server to an emai
 Run your server with `iex -S mix phx.server` and then once it has started up use the following code to update your password.
 
 ```elixir
-user = Teiserver.Repo.get_by(Teiserver.Account.User, email: "root@localhost")
+user = Teiserver.Repo.get_by(Teiserver.Account.User, email: "root@teiserver.local")
 Teiserver.Account.update_user(user, %{"password" => "password"})
 ```
 
@@ -182,6 +192,16 @@ mix teiserver.gen_token --user CheerfulBeigeKarganeth --app generic_lobby
 
 which generates an access token valid for 24h. These help a lot when attempting to manually test the API.
 
+You can use
+
+```bash
+./scripts/update_tachyon_schema.sh <major_version> [ref] [schemas]
+```
+to download the JSON shemas from the Tachyon repository and put them in `priv/tachyon/v<major_version>/schema`, replacing existing files.
+- `major_version` is the Tachyon protocol version the schemas are for
+- `ref` is the branch, tag or commit of the Tachyon repository, defaults to `master`
+- `schema` are the schemas to update, e.g. autohost or clan, defaults to all of them
+
 ### Spring protocol
 
 The [Spring Lobby protocol](https://springrts.com/dl/LobbyProtocol/ProtocolDescription.html) is the old protocol, in use until everything is ready to fully switch to Tachyon.
@@ -242,6 +262,19 @@ Currently SPADS sends a balance request to Teiserver (over SPADS API) when it de
 Eventually we want to move the balance algorithms to some external solver which should be more performant and allow development of balance algorithms independently of Teiserver. No work has been done on this so far.
 
 The balance alrogirhtms are located in [this](/lib/teiserver/battle/balance) directory.
+
+### Working under the devcontainer
+
+The commands under [Testing](#testing) and [Useful tools and commands](#useful-tools-and-commands) must be invoked in the container's environment with the environment's variables set accordingly. It's simpler to pass the right values for the variables to the environment compared to reconfiguring the container's environment by editing `compose.yml` and restarting the container. For instance, to run tests:
+```bash
+docker exec -it teiserver bash
+# We're now using bash in the container
+MIX_ENV=test TEI_DB_NAME=teiserver_test mix test --exclude needs_attention
+```
+or
+```bash
+docker exec -e MIX_ENV=test -e TEI_DB_NAME=teiserver_test teiserver mix test --exclude needs_attention
+```
 
 ## Main 3rd party dependencies
 

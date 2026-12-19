@@ -1,20 +1,22 @@
 defmodule Teiserver.Battle.Tasks.BreakdownMatchDataTask do
+  @moduledoc false
   @doc """
   Provides aggregate data about matches which took place within a given timeframe
   """
   alias Teiserver.Battle
+  alias Teiserver.Helper.DateHelper
 
   @spec perform(Date.t()) :: map()
   @spec perform(Date.t(), Date.t()) :: map()
   def perform(start_date) do
-    perform(start_date, Timex.shift(start_date, days: 1))
+    perform(start_date, Date.add(start_date, 1))
   end
 
   def perform(start_date, end_date) do
     matches =
       get_matches(start_date, end_date)
       |> Stream.filter(fn match ->
-        Timex.diff(match.finished, match.started, :second) >= 300
+        DateTime.diff(match.finished, match.started, :second) >= 300
       end)
 
     %{
@@ -32,8 +34,8 @@ defmodule Teiserver.Battle.Tasks.BreakdownMatchDataTask do
 
   @spec get_matches(Date.t(), Date.t()) :: [map()]
   defp get_matches(start_date, end_date) do
-    start_date = Timex.to_datetime(start_date)
-    end_date = Timex.to_datetime(end_date)
+    start_date = DateHelper.to_datetime(start_date)
+    end_date = DateHelper.to_datetime(end_date)
 
     Battle.list_matches(
       search: [
@@ -69,7 +71,7 @@ defmodule Teiserver.Battle.Tasks.BreakdownMatchDataTask do
     duration =
       matches
       |> Stream.map(fn match ->
-        d = Timex.diff(match.finished, match.started, :second)
+        d = DateTime.diff(match.finished, match.started, :second)
 
         (:math.floor(d / 300) * 5)
         |> round()
@@ -80,7 +82,7 @@ defmodule Teiserver.Battle.Tasks.BreakdownMatchDataTask do
     total_duration =
       matches
       |> Stream.map(fn match ->
-        Timex.diff(match.finished, match.started, :second)
+        DateTime.diff(match.finished, match.started, :second)
       end)
       |> Enum.sum()
 
@@ -96,7 +98,6 @@ defmodule Teiserver.Battle.Tasks.BreakdownMatchDataTask do
       |> Enum.frequencies()
       |> Map.new()
 
-    # credo:disable-for-next-line Credo.Check.Design.TagTODO
     # TODO: change this to be based on data["player_count"]
     # we were not tracking player count as a separate number so can't be done yet
     weighted_count =

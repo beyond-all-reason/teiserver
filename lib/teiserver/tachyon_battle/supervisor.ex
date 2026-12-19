@@ -1,27 +1,30 @@
 defmodule Teiserver.TachyonBattle.Supervisor do
   @moduledoc false
 
-  use DynamicSupervisor
-  alias Teiserver.TachyonBattle.Types, as: T
+  alias Teiserver.Autohost.Types, as: AT
+  alias Teiserver.Battle.Match
   alias Teiserver.TachyonBattle.Battle
+  alias Teiserver.TachyonBattle.Types, as: T
+
+  use DynamicSupervisor
 
   def start_link(init_arg) do
     DynamicSupervisor.start_link(__MODULE__, init_arg, name: __MODULE__)
   end
 
-  @impl true
-  def init(_) do
+  @impl DynamicSupervisor
+  def init(_arg) do
     DynamicSupervisor.init(strategy: :one_for_one)
   end
 
   @spec start_battle(
           T.id(),
-          T.match_id(),
+          Match.id(),
           Teiserver.Autohost.id(),
-          Teiserver.Autohost.start_script()
+          AT.StartScript.t()
         ) ::
           DynamicSupervisor.on_start_child()
-  def start_battle(battle_id, match_id, autohost_id, start_script) do
+  def start_battle(battle_id, match_id, autohost_id, %AT.StartScript{} = start_script) do
     DynamicSupervisor.start_child(
       __MODULE__,
       {Battle,

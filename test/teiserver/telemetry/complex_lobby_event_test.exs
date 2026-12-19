@@ -1,17 +1,21 @@
 defmodule Teiserver.Telemetry.ComplexLobbyEventTest do
   @moduledoc false
-  use Teiserver.DataCase
-  alias Teiserver.{Battle, Telemetry}
+
+  alias Ecto.Adapters.SQL
+  alias ExULID.ULID
+  alias Teiserver.Battle
   alias Teiserver.TeiserverTestLib
+  alias Teiserver.Telemetry
+  use Teiserver.DataCase
 
   test "complex lobby events" do
     r = :rand.uniform(999_999_999)
 
-    user = TeiserverTestLib.new_user("complex_lobby_event_user")
+    user = TeiserverTestLib.new_user("complex_lobby_event")
 
     {:ok, match} =
       Battle.create_match(%{
-        uuid: ExULID.ULID.generate(),
+        uuid: ULID.generate(),
         map: "red desert",
         data: %{},
         tags: %{},
@@ -23,17 +27,17 @@ defmodule Teiserver.Telemetry.ComplexLobbyEventTest do
         founder_name: user.name,
         server_uuid: "#{r}",
         bots: %{},
-        started: Timex.now() |> Timex.shift(minutes: -30),
-        finished: Timex.now() |> Timex.shift(seconds: -30)
+        started: DateTime.shift(DateTime.utc_now(), minute: -30),
+        finished: DateTime.shift(DateTime.utc_now(), second: -30)
       })
 
     # Start by removing all lobby events
     query = "DELETE FROM telemetry_complex_lobby_events;"
-    Ecto.Adapters.SQL.query(Repo, query, [])
+    SQL.query(Repo, query, [])
     assert Telemetry.list_complex_lobby_events() |> Enum.count() == 0
 
     # Log the event
-    {result, _} =
+    {result, _event} =
       Telemetry.log_complex_lobby_event(user.id, match.id, "lobby.complex_user_event-#{r}", %{
         "key1" => "value1",
         "key2" => "value2"

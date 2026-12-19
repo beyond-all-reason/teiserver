@@ -1,13 +1,18 @@
 defmodule Teiserver.ModerationTest do
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.Moderation
+  alias Teiserver.Moderation.Action
+  alias Teiserver.Moderation.Ban
+  alias Teiserver.Moderation.BannedDomain
+  alias Teiserver.Moderation.BannedIP
+  alias Teiserver.Moderation.ModerationTestLib
+  alias Teiserver.Moderation.Report
+
   use Teiserver.DataCase, async: true
 
-  alias Teiserver.Moderation
-  alias Teiserver.Moderation.ModerationTestLib
-  alias Central.Helpers.GeneralTestLib
+  import Teiserver.ModerationFixtures
 
   describe "reports" do
-    alias Teiserver.Moderation.Report
-
     @valid_attrs %{
       "type" => "some type",
       "sub_type" => "sub some type",
@@ -32,12 +37,12 @@ defmodule Teiserver.ModerationTest do
 
     test "create_report/1 with valid data creates a report" do
       assert {:ok, %Report{} = report} =
-               Moderation.create_report(
-                 Map.merge(@valid_attrs, %{
-                   "reporter_id" => GeneralTestLib.make_user().id,
-                   "target_id" => GeneralTestLib.make_user().id
-                 })
-               )
+               @valid_attrs
+               |> Map.merge(%{
+                 "reporter_id" => GeneralTestLib.make_user().id,
+                 "target_id" => GeneralTestLib.make_user().id
+               })
+               |> Moderation.create_report()
 
       assert report.type == "some type"
     end
@@ -71,19 +76,15 @@ defmodule Teiserver.ModerationTest do
   end
 
   describe "actions" do
-    alias Teiserver.Moderation.Action
-
     @valid_attrs %{
       "reason" => "some reason",
       "restrictions" => ["r1", "r2"],
-      "score_modifier" => "1000",
-      "expires" => Timex.now()
+      "expires" => DateTime.utc_now()
     }
     @update_attrs %{
       "reason" => "some updated reason",
       "restrictions" => ["u1", "u2"],
-      "score_modifier" => "1500",
-      "expires" => Timex.now()
+      "expires" => DateTime.utc_now()
     }
     @invalid_attrs %{"reason" => nil}
 
@@ -99,11 +100,11 @@ defmodule Teiserver.ModerationTest do
 
     test "create_action/1 with valid data creates a action" do
       assert {:ok, %Action{} = action} =
-               Moderation.create_action(
-                 Map.merge(@valid_attrs, %{
-                   "target_id" => GeneralTestLib.make_user().id
-                 })
-               )
+               @valid_attrs
+               |> Map.merge(%{
+                 "target_id" => GeneralTestLib.make_user().id
+               })
+               |> Moderation.create_action()
 
       assert action.reason == "some reason"
     end
@@ -134,11 +135,30 @@ defmodule Teiserver.ModerationTest do
       action = ModerationTestLib.action_fixture()
       assert %Ecto.Changeset{} = Moderation.change_action(action)
     end
+
+    test "warnings expire on acknowledgement" do
+      warning_action = ModerationTestLib.action_fixture(%{restrictions: ["Warning reminder"]})
+
+      non_warning_action =
+        ModerationTestLib.action_fixture(%{
+          target_id: warning_action.target_id,
+          restrictions: ["Login"]
+        })
+
+      assert {:ok, [resolved]} = Moderation.expire_warning_reminders(warning_action.target_id)
+      assert resolved.id == warning_action.id
+
+      # Only the warning remnder action is updated
+      assert NaiveDateTime.compare(
+               Moderation.get_action!(warning_action.id).expires,
+               NaiveDateTime.utc_now()
+             ) != :gt
+
+      assert Moderation.get_action!(non_warning_action.id).expires == non_warning_action.expires
+    end
   end
 
   describe "bans" do
-    alias Teiserver.Moderation.Ban
-
     @valid_attrs %{"reason" => "some reason", "enabled" => true, "key_values" => ["k1", "k2"]}
     @update_attrs %{
       "reason" => "some updated reason",
@@ -159,12 +179,12 @@ defmodule Teiserver.ModerationTest do
 
     test "create_ban/1 with valid data creates a ban" do
       assert {:ok, %Ban{} = ban} =
-               Moderation.create_ban(
-                 Map.merge(@valid_attrs, %{
-                   "source_id" => GeneralTestLib.make_user().id,
-                   "added_by_id" => GeneralTestLib.make_user().id
-                 })
-               )
+               @valid_attrs
+               |> Map.merge(%{
+                 "source_id" => GeneralTestLib.make_user().id,
+                 "added_by_id" => GeneralTestLib.make_user().id
+               })
+               |> Moderation.create_ban()
 
       assert ban.reason == "some reason"
     end
@@ -197,75 +217,111 @@ defmodule Teiserver.ModerationTest do
     end
   end
 
-  describe "proposals" do
-    alias Teiserver.Moderation.{Proposal, ProposalVote}
+  describe "banned_domains" do
+    @invalid_attrs %{domain: nil}
 
-    @valid_attrs %{
-      "reason" => "some reason",
-      "restrictions" => ["r1", "r2"],
-      "duration" => "5 days",
-      "votes_for" => 1,
-      "votes_against" => 0,
-      "votes_abstain" => 0
-    }
-    @update_attrs %{
-      "reason" => "some updated reason",
-      "restrictions" => ["u1", "u2"],
-      "duration" => "5 days",
-      "votes_for" => 1,
-      "votes_against" => 0,
-      "votes_abstain" => 0
-    }
-    @invalid_attrs %{"reason" => nil}
-
-    test "list_proposals/0 returns proposals" do
-      ModerationTestLib.proposal_fixture()
-      assert Moderation.list_proposals() != []
+    test "list_banned_domains/0 returns all banned_domains" do
+      banned_domain = banned_domain_fixture()
+      assert Moderation.list_banned_domains() == [banned_domain]
     end
 
-    test "get_proposal!/1 returns the proposal with given id" do
-      {proposal, _vote} = ModerationTestLib.proposal_fixture()
-      assert Moderation.get_proposal!(proposal.id) == proposal
+    test "get_banned_domain!/1 returns the banned_domain with given id" do
+      banned_domain = banned_domain_fixture()
+      assert Moderation.get_banned_domain!(banned_domain.id) == banned_domain
     end
 
-    test "create_proposal/1 with valid data creates a proposal" do
-      assert {:ok, %Proposal{} = proposal} =
-               Moderation.create_proposal(
-                 Map.merge(@valid_attrs, %{
-                   "proposer_id" => GeneralTestLib.make_user().id,
-                   "target_id" => GeneralTestLib.make_user().id
-                 })
-               )
+    test "create_banned_domain/1 with valid data creates a banned_domain" do
+      valid_attrs = %{domain: "some domain"}
 
-      assert proposal.reason == "some reason"
+      assert {:ok, %BannedDomain{} = banned_domain} = Moderation.create_banned_domain(valid_attrs)
+      assert banned_domain.domain == "some domain"
     end
 
-    test "create_proposal/1 with invalid data returns error changeset" do
-      assert {:error, %Ecto.Changeset{}} = Moderation.create_proposal(@invalid_attrs)
+    test "create_banned_domain/1 with invalid data returns error changeset" do
+      assert {:error, %Ecto.Changeset{}} = Moderation.create_banned_domain(@invalid_attrs)
     end
 
-    test "update_proposal/2 with valid data updates the proposal" do
-      {proposal, _vote} = ModerationTestLib.proposal_fixture()
-      assert {:ok, %Proposal{} = proposal} = Moderation.update_proposal(proposal, @update_attrs)
-      assert proposal.reason == "some updated reason"
+    test "update_banned_domain/2 with valid data updates the banned_domain" do
+      banned_domain = banned_domain_fixture()
+      update_attrs = %{domain: "some updated domain"}
+
+      assert {:ok, %BannedDomain{} = banned_domain} =
+               Moderation.update_banned_domain(banned_domain, update_attrs)
+
+      assert banned_domain.domain == "some updated domain"
     end
 
-    test "update_proposal/2 with invalid data returns error changeset" do
-      {proposal, _vote} = ModerationTestLib.proposal_fixture()
-      assert {:error, %Ecto.Changeset{}} = Moderation.update_proposal(proposal, @invalid_attrs)
-      assert proposal == Moderation.get_proposal!(proposal.id)
+    test "update_banned_domain/2 with invalid data returns error changeset" do
+      banned_domain = banned_domain_fixture()
+
+      assert {:error, %Ecto.Changeset{}} =
+               Moderation.update_banned_domain(banned_domain, @invalid_attrs)
+
+      assert banned_domain == Moderation.get_banned_domain!(banned_domain.id)
     end
 
-    test "delete_proposal/1 deletes the proposal" do
-      {proposal, vote} = ModerationTestLib.proposal_fixture()
-      assert {:ok, %ProposalVote{}} = Moderation.delete_proposal_vote(vote)
-      assert {:ok, %Proposal{}} = Moderation.delete_proposal(proposal)
-      assert_raise Ecto.NoResultsError, fn -> Moderation.get_proposal!(proposal.id) end
+    test "delete_banned_domain/1 deletes the banned_domain" do
+      banned_domain = banned_domain_fixture()
+      assert {:ok, %BannedDomain{}} = Moderation.delete_banned_domain(banned_domain)
+      assert_raise Ecto.NoResultsError, fn -> Moderation.get_banned_domain!(banned_domain.id) end
     end
 
-    test "change_proposal/1 returns a proposal changeset" do
-      {proposal, _vote} = ModerationTestLib.proposal_fixture()
-      assert %Ecto.Changeset{} = Moderation.change_proposal(proposal)
+    test "change_banned_domain/1 returns a banned_domain changeset" do
+      banned_domain = banned_domain_fixture()
+      assert %Ecto.Changeset{} = Moderation.change_banned_domain(banned_domain)
+    end
+  end
+
+  describe "banned_ips" do
+    @invalid_attrs %{cidr: nil}
+
+    test "list_banned_ips/0 returns all banned_ips" do
+      banned_ip = banned_ip_fixture()
+      assert Moderation.list_banned_ips() == [banned_ip]
+    end
+
+    test "get_banned_ip!/1 returns the banned_ip with given id" do
+      banned_ip = banned_ip_fixture()
+      assert Moderation.get_banned_ip!(banned_ip.id) == banned_ip
+    end
+
+    test "create_banned_ip/1 with valid data creates a banned_ip" do
+      valid_attrs = %{cidr: "123.123.0.2/32"}
+
+      assert {:ok, %BannedIP{} = banned_ip} = Moderation.create_banned_ip(valid_attrs)
+      assert banned_ip.cidr == "123.123.0.2/32"
+    end
+
+    test "create_banned_ip/1 with invalid data returns error changeset" do
+      assert {:error, %Ecto.Changeset{}} = Moderation.create_banned_ip(@invalid_attrs)
+
+      # And test it fails with "good" data that is a bad cidr range
+      assert {:error, %Ecto.Changeset{}} = Moderation.create_banned_ip(%{cidr: "127.0"})
+    end
+
+    test "update_banned_ip/2 with valid data updates the banned_ip" do
+      banned_ip = banned_ip_fixture()
+      update_attrs = %{cidr: "123.123.0.9/32"}
+
+      assert {:ok, %BannedIP{} = banned_ip} = Moderation.update_banned_ip(banned_ip, update_attrs)
+      assert banned_ip.cidr == "123.123.0.9/32"
+    end
+
+    test "update_banned_ip/2 with invalid data returns error changeset" do
+      banned_ip = banned_ip_fixture()
+      assert {:error, %Ecto.Changeset{}} = Moderation.update_banned_ip(banned_ip, @invalid_attrs)
+      assert banned_ip == Moderation.get_banned_ip!(banned_ip.id)
+    end
+
+    test "delete_banned_ip/1 deletes the banned_ip" do
+      banned_ip = banned_ip_fixture()
+      assert {:ok, %BannedIP{}} = Moderation.delete_banned_ip(banned_ip)
+      assert_raise Ecto.NoResultsError, fn -> Moderation.get_banned_ip!(banned_ip.id) end
+    end
+
+    test "change_banned_ip/1 returns a banned_ip changeset" do
+      banned_ip = banned_ip_fixture()
+      assert %Ecto.Changeset{} = Moderation.change_banned_ip(banned_ip)
     end
   end
 end

@@ -1,35 +1,43 @@
 defmodule TeiserverWeb.Account.ProfileLive.Appearance do
   @moduledoc false
-  use TeiserverWeb, :live_view
-  alias Teiserver.Account
-  alias Teiserver.Account.RoleLib
 
-  @impl true
-  def mount(%{"userid" => userid_str}, _session, socket) do
-    userid = String.to_integer(userid_str)
-    user = Account.get_user_by_id(userid)
+  alias Teiserver.Account
+  alias Teiserver.Account.Role
+  alias Teiserver.Account.RoleLib
+  alias Teiserver.Account.UserLib
+  alias TeiserverWeb.Account.ProfileLive.Overview
+  use TeiserverWeb, :live_view
+
+  @default_role %Role{
+    name: "Default",
+    colour: "#666666",
+    icon: "fa-solid fa-user",
+    contains: []
+  }
+
+  @impl Phoenix.LiveView
+  def mount(%{"userid" => user_id}, _session, socket) do
+    user = Account.get_user_by_id(user_id)
 
     socket =
-      cond do
-        user == nil ->
-          socket
-          |> put_flash(:info, "Unable to find that user")
-          |> redirect(to: ~p"/")
-
-        true ->
-          socket
-          |> assign(:tab, nil)
-          |> assign(:site_menu_active, "teiserver_account")
-          |> assign(:view_colour, Teiserver.Account.UserLib.colours())
-          |> assign(:user, user)
-          |> TeiserverWeb.Account.ProfileLive.Overview.get_relationships_and_permissions()
-          |> list_icons()
+      if is_nil(user) do
+        socket
+        |> put_flash(:info, "Unable to find that user")
+        |> redirect(to: ~p"/")
+      else
+        socket
+        |> assign(:tab, nil)
+        |> assign(:site_menu_active, "teiserver_account")
+        |> assign(:view_colour, UserLib.colours())
+        |> assign(:user, user)
+        |> Overview.get_relationships_and_permissions()
+        |> list_icons()
       end
 
     {:ok, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_params(params, _url, socket) do
     {:noreply, apply_action(socket, socket.assigns.live_action, params)}
   end
@@ -39,7 +47,7 @@ defmodule TeiserverWeb.Account.ProfileLive.Appearance do
     |> assign(:page_title, "Appearance")
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_event("select-style", %{"role" => role_name}, %{assigns: assigns} = socket) do
     available =
       assigns.options
@@ -50,10 +58,10 @@ defmodule TeiserverWeb.Account.ProfileLive.Appearance do
         if RoleLib.role_data(role_name) do
           RoleLib.role_data(role_name)
         else
-          RoleLib.role_data("Default")
+          @default_role
         end
       else
-        RoleLib.role_data("Default")
+        @default_role
       end
 
     user = Account.get_user!(assigns.current_user.id)
@@ -84,7 +92,7 @@ defmodule TeiserverWeb.Account.ProfileLive.Appearance do
       end)
 
     options =
-      (RoleLib.global_roles() ++ filtered_roles)
+      filtered_roles
       |> Enum.map(fn r ->
         role_data[r]
       end)

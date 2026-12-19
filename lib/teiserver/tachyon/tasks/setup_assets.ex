@@ -7,14 +7,14 @@ defmodule Teiserver.Tachyon.Tasks.SetupAssets do
   alias Teiserver.Asset
   alias Teiserver.Repo
 
-  def ensure_engine() do
+  def ensure_engine do
     case Asset.get_engines() do
       [] -> create_engine()
       engines -> update_engine(engines)
     end
   end
 
-  defp create_engine() do
+  defp create_engine do
     # the engine version can be found by running `spring -version`
     case Asset.create_engine(%{name: "2025.01.6", in_matchmaking: true}) do
       {:ok, engine} -> {:ok, {:created, engine}}
@@ -22,7 +22,7 @@ defmodule Teiserver.Tachyon.Tasks.SetupAssets do
     end
   end
 
-  defp update_engine([first_engine | _] = engines) do
+  defp update_engine([first_engine | _rest] = engines) do
     case Enum.find(engines, fn g -> g.in_matchmaking end) do
       nil ->
         result =
@@ -39,14 +39,14 @@ defmodule Teiserver.Tachyon.Tasks.SetupAssets do
     end
   end
 
-  def ensure_game() do
+  def ensure_game do
     case Asset.get_games() do
       [] -> create_game()
       games -> update_game(games)
     end
   end
 
-  defp create_game() do
+  defp create_game do
     # the latest version can be found with
     # curl -Ls https://repos-cdn.beyondallreason.dev/byar/versions.gz | zcat | grep byar:test | cut -d, -f 4
     case Asset.create_game(%{name: "Beyond All Reason test-26929-d709d32", in_matchmaking: true}) do
@@ -55,7 +55,7 @@ defmodule Teiserver.Tachyon.Tasks.SetupAssets do
     end
   end
 
-  defp update_game([first_game | _] = games) do
+  defp update_game([first_game | _rest] = games) do
     case Enum.find(games, fn g -> g.in_matchmaking end) do
       nil ->
         result =
@@ -82,6 +82,8 @@ defmodule Teiserver.Tachyon.Tasks.SetupAssets do
   end
 
   defp load_maps_from_json do
+    # the file there is coming from
+    # https://maps-metadata.beyondallreason.dev/latest/teiserver_maps.validated.json
     json_path = Path.join([Application.app_dir(:teiserver), "priv", "data", "maps.json"])
     content = File.read!(json_path)
     %{"maps" => maps} = Jason.decode!(content)

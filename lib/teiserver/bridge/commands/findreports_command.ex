@@ -2,22 +2,22 @@ defmodule Teiserver.Bridge.Commands.FindreportsCommand do
   @moduledoc """
   Calls the bot to link all connected reports discord messages
   """
-  alias Teiserver.{Communication, Config}
+  alias Teiserver.Bridge.DiscordBridgeBot
+  alias Teiserver.Communication
   alias Teiserver.Moderation
-  require Logger
 
   @behaviour Teiserver.Bridge.BridgeCommandBehaviour
   @ephemeral 64
 
-  @impl true
+  @impl Teiserver.Bridge.BridgeCommandBehaviour
   @spec name() :: String.t()
-  def name(), do: "findreports"
+  def name, do: "findreports"
 
-  @impl true
+  @impl Teiserver.Bridge.BridgeCommandBehaviour
   @spec cmd_definition() :: map()
-  def cmd_definition() do
+  def cmd_definition do
     %{
-      name: "findreports",
+      name: name(),
       description: "Find reports by the action message id",
       options: [
         %{
@@ -44,7 +44,7 @@ defmodule Teiserver.Bridge.Commands.FindreportsCommand do
     }
   end
 
-  @impl true
+  @impl Teiserver.Bridge.BridgeCommandBehaviour
   @spec execute(interaction :: Nostrum.Struct.Interaction.t(), options_map :: map()) :: map()
   def execute(_interaction, options_map) do
     # Default to message_id
@@ -61,29 +61,15 @@ defmodule Teiserver.Bridge.Commands.FindreportsCommand do
         end
       end
 
-    Communication.new_interaction_response(content, @ephemeral)
+    Communication.new_interaction_response(%{content: content, flags: @ephemeral})
   end
 
   # Helper Functions
 
-  defp get_channel(type) do
-    case type do
-      "actions" ->
-        Config.get_site_config_cache("teiserver.Discord channel #overwatch-reports")
-
-      "chat" ->
-        Config.get_site_config_cache("teiserver.Discord channel #moderation-reports")
-
-      _ ->
-        Logger.error("Unknown report type #{type}")
-        raise "Unknown report type #{type}"
-    end
-  end
-
   defp handle_report_id(id_str) do
     with {report_id, ""} <- Integer.parse(id_str),
          report when not is_nil(report) <- Moderation.get_report(report_id) do
-      channel = get_channel(report.type)
+      channel = DiscordBridgeBot.get_channel_for_report_type(report.type)
 
       content =
         if report.discord_message_id == nil or channel == nil do
@@ -119,7 +105,7 @@ defmodule Teiserver.Bridge.Commands.FindreportsCommand do
       report_links =
         reports
         |> Enum.map(fn report ->
-          channel = get_channel(report.type)
+          channel = DiscordBridgeBot.get_channel_for_report_type(report.type)
 
           "- https://discord.com/channels/#{Communication.get_guild_id()}/#{channel}/#{report.discord_message_id}"
         end)

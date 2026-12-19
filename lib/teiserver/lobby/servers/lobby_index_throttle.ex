@@ -1,10 +1,9 @@
 defmodule Teiserver.Battle.LobbyIndexThrottle do
-  @moduledoc """
+  @moduledoc false
 
-  """
-  use GenServer
   alias Phoenix.PubSub
   alias Teiserver.Battle
+  use GenServer
   require Logger
 
   @update_interval 1_000
@@ -18,10 +17,7 @@ defmodule Teiserver.Battle.LobbyIndexThrottle do
         :public ->
           state.public_lobby_list
 
-        :tournament ->
-          state.tournament_lobby_list
-
-        _ ->
+        _unknown ->
           Logger.error("No get_cache handler for #{cache}")
           []
       end
@@ -42,14 +38,14 @@ defmodule Teiserver.Battle.LobbyIndexThrottle do
     {:noreply, state}
   end
 
-  defp update_lobby_list() do
+  defp update_lobby_list do
     complete_list =
       Battle.list_lobbies()
       |> Enum.map(fn lobby ->
         lobby =
           Map.take(
             lobby,
-            ~w(id name map_name passworded locked public tournament in_progress member_count player_count)a
+            ~w(id name map_name passworded locked public in_progress member_count player_count)a
           )
 
         Map.merge(lobby, %{
@@ -64,24 +60,16 @@ defmodule Teiserver.Battle.LobbyIndexThrottle do
       complete_list
       |> Enum.reject(fn lobby ->
         lobby.passworded or
-          lobby.locked or
-          lobby.tournament
-      end)
-
-    tournament_list =
-      complete_list
-      |> Enum.filter(fn lobby ->
-        lobby.tournament
+          lobby.locked
       end)
 
     %{
       complete_lobby_list: complete_list,
-      public_lobby_list: public_list,
-      tournament_lobby_list: tournament_list
+      public_lobby_list: public_list
     }
   end
 
-  defp broadcast(_) do
+  defp broadcast(_state) do
     :ok =
       PubSub.broadcast(
         Teiserver.PubSub,
@@ -101,7 +89,7 @@ defmodule Teiserver.Battle.LobbyIndexThrottle do
     send(self(), :startup)
     :timer.send_interval(@update_interval, self(), :tick)
 
-    Horde.Registry.register(
+    Registry.register(
       Teiserver.ThrottleRegistry,
       "LobbyIndexThrottle",
       :index
@@ -111,7 +99,6 @@ defmodule Teiserver.Battle.LobbyIndexThrottle do
      %{
        complete_lobby_list: [],
        public_lobby_list: [],
-       tournament_lobby_list: [],
        last_update: System.system_time(:second)
      }}
   end

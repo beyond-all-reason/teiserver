@@ -1,10 +1,5 @@
 <% bsname = @view_colour %>
 
-{render(TeiserverWeb.Admin.GeneralView, "sub_menu.html", %{
-  active: "users",
-  conn: Map.put(@socket, :permissions, @current_user.permissions)
-})}
-
 <div class="row">
   <div class="col-md-12">
     <div class="card">
@@ -47,7 +42,6 @@
               <th>Name</th>
               <th>Party</th>
               <th>Lobby</th>
-              <th>HW</th>
               <th>CHB</th>
               <th>Status</th>
               <th>Bot</th>
@@ -59,30 +53,20 @@
               <%= if Enum.member?(@client_ids, userid) do %>
                 <% user = @users[userid]
                 client = @clients[userid] %>
-                <%= if client != nil do %>
+                <%= if client != nil and user != nil do %>
                   <tr>
                     <td>{client.name}</td>
                     <td>{client.party_id}</td>
                     <td>
                       <%= if client.lobby_id do %>
                         <.link
-                          navigate={
-                            Routes.ts_battle_lobby_show_path(@socket, :show, client.lobby_id)
-                          }
+                          navigate={~p"/battle/lobbies/show/#{client.lobby_id}"}
                           class={"btn btn-sm btn-#{Teiserver.Lobby.colours()}"}
                         >
                           Show {client.lobby_id}
                         </.link>
                       <% end %>
                     </td>
-                    <td>
-                      <%= if user.hw_hash != nil and user.hw_hash != "" do %>
-                        <i class="fa-fw far fa-check"></i>
-                      <% else %>
-                        &nbsp;
-                      <% end %>
-                    </td>
-
                     <td>
                       <%= if user.chobby_hash != nil and user.chobby_hash != "" do %>
                         <i class="fa-fw far fa-check"></i>
@@ -109,9 +93,7 @@
                     <td>
                       <span>
                         <.link
-                          navigate={
-                            Routes.ts_admin_client_show_path(@socket, :show, client.userid)
-                          }
+                          navigate={~p"/teiserver/admin/client/#{client.userid}"}
                           class={"btn btn-sm btn-#{bsname}"}
                         >
                           Show

@@ -1,43 +1,45 @@
 defmodule Teiserver.Logging.AggregateViewLogsTask do
   @moduledoc false
 
-  use Oban.Worker, queue: :logging
-
+  alias Decimal
   alias Teiserver.Logging
   alias Teiserver.Logging.AggregateViewLog
   alias Teiserver.Logging.PageViewLogLib
-
   alias Teiserver.Repo
+
+  use Oban.Worker, queue: :logging
+
   import Ecto.Query, warn: false
-  import Teiserver.Helper.QueryHelpers
   import Teiserver.Helper.NumberHelper, only: [c_round: 1]
-  alias Decimal
+  import Teiserver.Helper.QueryHelpers
 
   @log_keep_period 180
   # Oban.insert(Teiserver.Logging.AggregateViewLogsTask.new(%{}))
-  # Teiserver.Logging.AggregateViewLogsTask.run(Timex.today() |> Timex.shift(days: -1))
+  # Teiserver.Logging.AggregateViewLogsTask.run(Date.add(Date.utc_today(), -1))
 
   @impl Oban.Worker
-  def perform(_) do
+  def perform(_job) do
     last_date = Logging.get_last_aggregate_date()
 
     date =
       if last_date == nil do
-        Logging.get_first_page_view_log_date()
-        |> Timex.to_date()
+        case Logging.get_first_page_view_log_date() do
+          nil -> nil
+          dt -> NaiveDateTime.to_date(dt)
+        end
       else
         last_date
-        |> Timex.shift(days: 1)
+        |> Date.add(1)
       end
 
-    if Timex.compare(date, Timex.today()) == -1 do
+    if date != nil and Date.compare(date, Date.utc_today()) == :lt do
       run(date, cleanup: true)
 
-      new_date = Timex.shift(date, days: 1)
+      new_date = Date.add(date, 1)
 
-      if Timex.compare(new_date, Timex.today()) == -1 do
+      if Date.compare(new_date, Date.utc_today()) == :lt do
         %{}
-        |> Teiserver.Logging.AggregateViewLogsTask.new()
+        |> __MODULE__.new()
         |> Oban.insert()
       end
     end
@@ -72,7 +74,7 @@ defmodule Teiserver.Logging.AggregateViewLogsTask do
     # Delete old log if it exists
     delete_query =
       from logs in AggregateViewLog,
-        where: logs.date == ^(date |> Timex.to_date())
+        where: logs.date == ^date
 
     Repo.delete_all(delete_query)
 
@@ -85,7 +87,7 @@ defmodule Teiserver.Logging.AggregateViewLogsTask do
   defp get_logs(date) do
     PageViewLogLib.get_page_view_logs()
     |> PageViewLogLib.search(start_date: date)
-    |> PageViewLogLib.search(end_date: Timex.shift(date, days: 1))
+    |> PageViewLogLib.search(end_date: Date.add(date, 1))
   end
 
   defp get_total_views(logs) do
@@ -220,7 +222,7 @@ defmodule Teiserver.Logging.AggregateViewLogsTask do
 
   defp clean_up_logs(date) do
     PageViewLogLib.get_page_view_logs()
-    |> PageViewLogLib.search(end_date: Timex.shift(date, days: -@log_keep_period))
+    |> PageViewLogLib.search(end_date: Date.add(date, -@log_keep_period))
     |> Repo.delete_all()
   end
 end

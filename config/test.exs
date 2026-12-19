@@ -12,8 +12,9 @@ config :teiserver, Teiserver.Repo,
   queue_target: 5000,
   queue_interval: 100_000,
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: 50,
-  timeout: 300_000
+  pool_size: 20,
+  timeout: 300_000,
+  use_sql_sandbox?: true
 
 config :teiserver, Teiserver.SpringTcpServer,
   # Don't start listeners at startup, we'll start manually
@@ -39,7 +40,8 @@ config :teiserver, Teiserver,
   post_login_delay: 0,
   spring_post_state_change_delay: 0,
   automod_delay: 1_000,
-  user_agreement: "User agreement goes here."
+  user_agreement: "User agreement goes here.",
+  require_mfa_for_privileged_roles: false
 
 config :teiserver, DiscordBridgeBot,
   token: nil,
@@ -62,12 +64,22 @@ config :teiserver, Teiserver.OAuth, issuer: "http://localhost:4002"
 # Print only warnings and errors during test
 config :logger, level: :warning
 
-config :teiserver, Oban, testing: :manual
-# queues: false,
-# plugins: false,
-# crontab: false
+config :teiserver, Oban,
+  testing: :manual,
+  queues: false,
+  plugins: false,
+  crontab: false
+
+config :teiserver, Teiserver.PromEx, disabled: true
+
+config :teiserver, Teiserver.IpCheck, client_module: Teiserver.IpCheck.Stub
+
+config :teiserver, Teiserver.Cluster,
+  poll_module_function: {Teiserver.Support.Polling, :poll_until_teiserver_ready}
 
 config :teiserver, Teiserver.Mailer,
-  adapter: Bamboo.TestAdapter,
+  adapter: Swoosh.Adapters.Test,
   noreply_address: "noreply@testsite.co.uk",
   contact_address: "info@testsite.co.uk"
+
+config :teiserver, TeiserverWeb.Monitoring, port: 4401

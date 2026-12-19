@@ -1,15 +1,15 @@
 defmodule Teiserver.Coordinator.CoordinatorLib do
-  alias Teiserver.Data.Types, as: T
-  alias Teiserver.CacheUser
+  @moduledoc false
+  alias Teiserver.Account.Auth
+  alias Teiserver.Account.User
 
-  @spec help(T.user(), boolean(), String.t()) :: String.t()
-  def help(user, host, command) do
+  @spec help(User.t(), boolean(), String.t()) :: String.t()
+  def help(%User{} = user, host, command) do
     commands = [
       # ---- Globally useable ----
       {"help", [], "Displays this help text.", :everybody},
       {"whoami", [], "Sends back information about who you are.", :everybody},
       {"whois", ["user"], "Sends back information about the user specified.", :everybody},
-      {"discord", [], "Allows linking of your discord account to your BAR account.", :everybody},
       {"mute", ["username"], "Mutes that user and prevents you seeing their messages.",
        :everybody},
       {"unmute", ["username"], "Un-mutes that user and allows you to see their messages.",
@@ -42,18 +42,10 @@ or are following someone that voted yes are also moved to that lobby.", :everybo
       {"reset-approval", [],
        "Resets the list of approved players to just the ones present at the moment (approved players are able to join even if it is locked and without needing a password). Requires boss privileges.",
        :everybody},
-      {"meme", ["meme"],
-       "A predefined bunch of settings for meme games. It's all Rikerss' fault. Requires boss privileges.
-- ticks: Ticks only, don't go Cortex!
-- Deathmatch:  35k metal, 1k energy, everything builds fast, runs fast and hits hard. No anti-nuke
-- rich: Infinite money
-- poor: No money generation
-- crazy: Random combination of several settings
-- undo: Removes all meme effects", :everybody},
       {"welcome-message", ["message"],
        "Sets the welcome message sent to anybody joining the lobby. Run this command without a message to clear the existing message. Requires boss privileges. Use $$ to add a line return.",
        :everybody},
-      {"gatekeeper", ["(default | friends | friendsplay | clan)"],
+      {"gatekeeper", ["(default | friends | friendsplay)"],
        "sets the gatekeeper for this battle. Requires boss privileges.
 > default: no limitations
 > friends allows only friends of existing members to join the lobby
@@ -81,11 +73,12 @@ or are following someone that voted yes are also moved to that lobby.", :everybo
       {"resetchevlevels", [],
        "Resets the chevron level restrictions to not exist. Requires boss privileges.",
        :everybody},
-      # credo:disable-for-lines:4 Credo.Check.Readability.MaxLineLength
-      # {"resetranklevels", [], "Resets the rank level limits to not exist. Player limiting commands are designed to be used with $rename, please be careful not to abuse them. Requires boss privileges.", :everybody},
-      # {"minranklevel", ["min-level"], "Sets the minimum rank level for players, you must be at least this rank to be a player. Requires boss privileges.", :everybody},
-      # {"maxranklevel", ["max-level"], "Sets the maximum rank level for players, you must be at below this rank to be a player. Requires boss privileges.", :everybody},
-      # {"setranklevels", ["min-level", "max-level"], "Sets the minimum and maximum rank levels for players. Requires boss privileges.", :everybody},
+      {"fixids", [],
+       "Tells the server to fix overlapping player IDs. If you have two or more people inadvertently playing as the same person (same colour, one commander etc) then this should fix that. Requires boss privileges.",
+       :everybody},
+      {"quantum", [],
+       "Toggles quantum mode, when enabled each team will have 1 commander shared between all players on that team. This includes full shared unit and resource control. Requires boss privileges.",
+       :everybody},
 
       # ---- "hosts" only ----
       {"lock", ["(team | player | spectator | side)"],
@@ -121,6 +114,11 @@ Multiple locks can be engaged at the same time
       {"forcespec", ["user"],
        "Moves the user to spectators and bans them from becoming a player.", :host},
 
+      # ---- event_organisers ----
+      {"playerlimit", ["limit"],
+       "Sets a new player limit for this specific host. If you have not been briefed on how to use this command and the risks it entails then do not use it.",
+       :event_organiser},
+
       # ---- :moderators only ----
       {"success", [],
        "Sends a \"!y\" message from every player to the game host to make a vote pass.",
@@ -137,7 +135,8 @@ Multiple locks can be engaged at the same time
       {"specafk", [],
        "Everybody is sent a message asking them to confirm they are not afk. If they don't respond within 40 seconds they are moved to spectators. Requires boss privileges.",
        :moderator},
-      {"playerlimit", ["limit"], "Sets a new player limit for this specific host.", :moderator}
+      {"modme", [], "(Re)gain moderator privileges", :moderator},
+      {"unmodme", [], "Drops moderator privileges for this session", :moderator}
     ]
 
     # $command - Coordinator command
@@ -153,7 +152,7 @@ Multiple locks can be engaged at the same time
         arg_str = args |> Enum.map(fn a -> " <#{a}>" end)
         "$#{cmd}#{arg_str}\n#{desc}"
 
-      _ ->
+      _multiple ->
         if command != "" do
           "No commands matching that filter."
         else
@@ -224,7 +223,7 @@ Multiple locks can be engaged at the same time
     case result do
       {false, true, split} -> {:complete, split}
       {false, false, split} -> {:complete, remove_circular(split)}
-      {true, _, split} -> {:incomplete, split}
+      {true, _complete, split} -> {:incomplete, split}
     end
   end
 
@@ -235,20 +234,21 @@ Multiple locks can be engaged at the same time
       new_v =
         case v do
           true -> true
-          _ -> nil
+          _other -> nil
         end
 
       {k, new_v}
     end)
   end
 
-  @spec can_use?(T.user(), boolean(), atom) :: boolean()
-  defp can_use?(user, host, group) do
+  @spec can_use?(User.t(), boolean(), atom) :: boolean()
+  defp can_use?(%User{} = user, host, group) do
     case group do
       :everybody -> true
-      :host -> CacheUser.is_moderator?(user) or host
-      :moderator -> CacheUser.is_moderator?(user)
-      _ -> false
+      :host -> Auth.admin?(user) or Auth.moderator?(user) or host
+      :moderator -> Auth.moderator?(user)
+      :event_organiser -> Auth.is_event_organizer?(user)
+      _other -> false
     end
   end
 end

@@ -2,6 +2,8 @@ defmodule Teiserver.Moderation.Report do
   @moduledoc false
   use TeiserverWeb, :schema
 
+  @type id :: pos_integer()
+
   typed_schema "moderation_reports" do
     belongs_to :reporter, Teiserver.Account.User
     belongs_to :target, Teiserver.Account.User
@@ -15,7 +17,6 @@ defmodule Teiserver.Moderation.Report do
     belongs_to :match, Teiserver.Battle.Match
     field :relationship, :string
     belongs_to :result, Teiserver.Moderation.Action
-    belongs_to :report_group, Teiserver.Moderation.ReportGroup
 
     has_many :responses, Teiserver.Moderation.Response
 
@@ -31,16 +32,16 @@ defmodule Teiserver.Moderation.Report do
     struct
     |> cast(
       params,
-      ~w(reporter_id target_id type sub_type extra_text match_id discord_message_id relationship result_id closed report_group_id)a
+      ~w(reporter_id target_id type sub_type extra_text match_id discord_message_id relationship result_id closed)a
     )
     |> validate_required(~w(reporter_id target_id type sub_type closed)a)
   end
 
   @spec authorize(atom(), Plug.Conn.t(), map()) :: bool()
-  def authorize(:index, conn, _), do: allow?(conn, "Overwatch")
-  def authorize(:search, conn, _), do: allow?(conn, "Overwatch")
-  def authorize(:show, conn, _), do: allow?(conn, "Overwatch")
-  def authorize(:user, conn, _), do: allow?(conn, "Overwatch")
-  def authorize(:respond, conn, _), do: allow?(conn, "Overwatch")
-  def authorize(_, conn, _), do: allow?(conn, "Moderator")
+  def authorize(:index, conn, _params), do: allow?(conn, "Overwatch")
+  def authorize(:search, conn, _params), do: allow?(conn, "Overwatch")
+  def authorize(:show, conn, _params), do: allow?(conn, "Overwatch")
+  def authorize(:user, conn, _params), do: allow?(conn, "Overwatch")
+  def authorize(:respond, conn, _params), do: allow?(conn, "Overwatch")
+  def authorize(_action, conn, _params), do: allow?(conn, "Moderator")
 end

@@ -1,19 +1,20 @@
 defmodule Teiserver.Account.NewUserFunnelReport do
   @moduledoc false
-  alias Teiserver.{Account, Telemetry, Battle}
+  alias Teiserver.Account
+  alias Teiserver.Battle
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Telemetry
+  alias Teiserver.Telemetry.ComplexClientEventTypeLib
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-solid fa-filter"
+  def icon, do: "fa-solid fa-filter"
 
   @spec permissions() :: String.t()
-  def permissions(), do: "Admin"
+  def permissions, do: "Moderator"
 
   @spec run(Plug.Conn.t(), map()) :: {map(), map()}
   def run(_conn, _params) do
-    start_date =
-      Timex.today()
-      |> Timex.shift(days: -14)
-      |> Timex.to_datetime()
+    start_date = Date.utc_today() |> Date.add(-14) |> DateHelper.to_datetime()
 
     # Get accounts registered in this timeframe, they are our population for this report
     accounts =
@@ -37,10 +38,10 @@ defmodule Teiserver.Account.NewUserFunnelReport do
 
     # Singleplayer
     event_type_ids = [
-      Telemetry.ComplexClientEventTypeLib.get_or_add_complex_client_event_type(
+      ComplexClientEventTypeLib.get_or_add_complex_client_event_type(
         "game_start:singleplayer:lone_other_skirmish"
       ),
-      Telemetry.ComplexClientEventTypeLib.get_or_add_complex_client_event_type(
+      ComplexClientEventTypeLib.get_or_add_complex_client_event_type(
         "game_start:singleplayer:scenario_start"
       )
     ]
@@ -61,12 +62,10 @@ defmodule Teiserver.Account.NewUserFunnelReport do
 
     # Online
     event_type_ids = [
-      Telemetry.ComplexClientEventTypeLib.get_or_add_complex_client_event_type(
+      ComplexClientEventTypeLib.get_or_add_complex_client_event_type(
         "game_start:multiplayer:connecting"
       ),
-      Telemetry.ComplexClientEventTypeLib.get_or_add_complex_client_event_type(
-        "lobby:multiplayer:hostgame"
-      )
+      ComplexClientEventTypeLib.get_or_add_complex_client_event_type("lobby:multiplayer:hostgame")
     ]
 
     events =

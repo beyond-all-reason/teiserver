@@ -1,28 +1,40 @@
 defmodule Teiserver.Tachyon.MatchmakingTest do
-  use TeiserverWeb.ConnCase
-  alias Teiserver.Support.Tachyon
-  alias Teiserver.Support.Polling
+  alias Teiserver.Asset
+  alias Teiserver.AssetFixtures
+  alias Teiserver.Battle
+  alias Teiserver.Game
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.Matchmaking.PairingRoom
+  alias Teiserver.Matchmaking.QueueServer
+  alias Teiserver.Matchmaking.QueueSupervisor
   alias Teiserver.OAuthFixtures
   alias Teiserver.Player
-  alias Teiserver.AssetFixtures
-  alias Teiserver.Asset
-  alias Teiserver.Matchmaking.{QueueSupervisor, QueueServer, PairingRoom}
+  alias Teiserver.Player.SessionRegistry
+  alias Teiserver.Support.Polling
+  alias Teiserver.Support.Tachyon
+  alias Teiserver.Support.Tachyon.Matchmaking, as: SupportMM
+  alias Teiserver.TachyonBattle
+  use TeiserverWeb.ConnCase
 
   defp altair_attr(id),
-    do: %{
-      spring_name: "Altair Crossing Remake " <> id,
-      display_name: "Altair Crossing",
-      thumbnail_url: "https://www.beyondallreason.info/map/altair-crossing",
-      matchmaking_queues: [id]
-    }
+    do:
+      %{
+        spring_name: "Altair Crossing Remake " <> id,
+        display_name: "Altair Crossing",
+        thumbnail_url: "https://www.beyondallreason.info/map/altair-crossing",
+        matchmaking_queues: [id]
+      }
+      |> add_startboxes(2)
 
   defp rosetta_attr(id),
-    do: %{
-      spring_name: "Rosetta " <> id,
-      display_name: "Rosetta",
-      thumbnail_url: "https://www.beyondallreason.info/map/rosetta",
-      matchmaking_queues: [id]
-    }
+    do:
+      %{
+        spring_name: "Rosetta " <> id,
+        display_name: "Rosetta",
+        thumbnail_url: "https://www.beyondallreason.info/map/rosetta",
+        matchmaking_queues: [id]
+      }
+      |> add_startboxes(2)
 
   defp map_attrs(id),
     do: [altair_attr(id), rosetta_attr(id)]
@@ -30,25 +42,6 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
   defp map_names(id) do
     map_attrs(id)
     |> Enum.map(fn map -> %{"springName" => map.spring_name} end)
-  end
-
-  defp engine_versions(),
-    do: [%{version: "105.1.1-2590-gb9462a0 bar"}, %{version: "100.2.1-2143-test bar"}]
-
-  defp game_versions(),
-    do: [
-      %{spring_game: "Beyond All Reason test-26929-d709d32"},
-      %{spring_game: "BAR test version"}
-    ]
-
-  defp engine_names() do
-    engine_versions()
-    |> Enum.map(fn engine -> %{"version" => engine.version} end)
-  end
-
-  defp game_names() do
-    game_versions()
-    |> Enum.map(fn game -> %{"springName" => game.spring_game} end)
   end
 
   defp setup_queue(context) when is_map(context) do
@@ -83,8 +76,6 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
       team_size: team_size,
       team_count: 2,
       settings: %{tick_interval_ms: :manual, max_distance: 15},
-      engines: engine_versions(),
-      games: game_versions(),
       maps: maps
     }
   end
@@ -95,34 +86,42 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
         "maxPlayersPerStartbox" => 8,
         "startboxes" =>
           for(
-            _ <- 1..n_teams,
+            _i <- 1..n_teams,
             into: [],
             do: %{"poly" => [%{"x" => 0, "y" => 0}, %{"x" => 200, "y" => 200}]}
           )
       }
     ]
 
-    Map.put(attrs, :startboxes_set, boxes)
+    polygon_startboxes = %{
+      "mapmetadata_startpos" => "ImNvdWNvdSIK",
+      "mapmetadata_startboxes_set" => "ImhlbGxvIgo="
+    }
+
+    attrs
+    |> Map.put(:startboxes_set, boxes)
+    |> Map.update(:modoptions, polygon_startboxes, fn m -> Map.merge(polygon_startboxes, m) end)
   end
 
   defp mk_queue(attrs) do
     Polling.poll_until_some(fn -> Process.whereis(QueueSupervisor) end)
+    data = SupportMM.queue_attrs(attrs) |> SupportMM.start_queue()
 
-    initial_state = QueueServer.init_state(attrs)
-    {:ok, pid} = QueueSupervisor.start_queue!(initial_state)
-
-    {:ok, queue_id: attrs.id, queue_pid: pid, queue_version: initial_state.queue.version}
+    {:ok, queue_id: data.id, queue_pid: data.pid, queue_version: data.version}
   end
 
   describe "list" do
     setup [{Tachyon, :setup_client}, :setup_queue]
 
     test "works", %{client: client, queue_id: q1v1_id, queue_version: version1} do
-      {:ok, queue_id: q2v2_id, queue_pid: _, queue_version: version2} = setup_queue(2)
+      {:ok, queue_id: q2v2_id, queue_pid: _queue_pid, queue_version: version2} = setup_queue(2)
 
       resp = Tachyon.list_queues!(client)
 
       # Convert into a set since the order must not impact test result
+      %Asset.Engine{} = expected_engine = Asset.get_engine(in_matchmaking: true)
+      %Asset.Game{} = expected_game = Asset.get_game(in_matchmaking: true)
+
       expected_playlists =
         MapSet.new([
           %{
@@ -132,8 +131,8 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
             "numOfTeams" => 2,
             "teamSize" => 1,
             "ranked" => true,
-            "engines" => engine_names(),
-            "games" => game_names(),
+            "engines" => [%{"version" => expected_engine.name}],
+            "games" => [%{"springName" => expected_game.name}],
             "maps" => map_names(q1v1_id)
           },
           %{
@@ -143,8 +142,8 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
             "numOfTeams" => 2,
             "teamSize" => 2,
             "ranked" => true,
-            "engines" => engine_names(),
-            "games" => game_names(),
+            "engines" => [%{"version" => expected_engine.name}],
+            "games" => [%{"springName" => expected_game.name}],
             "maps" => map_names(q2v2_id)
           }
         ])
@@ -155,19 +154,19 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
 
     test "empty map list", %{client: client} do
       :ok =
-        Teiserver.Matchmaking.QueueServer.init_state(%{
+        QueueServer.init_state(%{
           id: "mapless",
           name: "mapless",
           team_size: 1,
           team_count: 2,
-          engines: engine_versions(),
-          games: game_versions(),
           maps: []
         })
         |> start_queue()
 
       resp = Tachyon.list_queues!(client)
       queue = Enum.find(resp["data"]["playlists"], fn x -> x["id"] == "mapless" end)
+      %Asset.Engine{} = expected_engine = Asset.get_engine(in_matchmaking: true)
+      %Asset.Game{} = expected_game = Asset.get_game(in_matchmaking: true)
 
       expected_queue = %{
         "id" => "mapless",
@@ -175,8 +174,8 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
         "numOfTeams" => 2,
         "teamSize" => 1,
         "ranked" => true,
-        "engines" => engine_names(),
-        "games" => game_names(),
+        "engines" => [%{"version" => expected_engine.name}],
+        "games" => [%{"springName" => expected_game.name}],
         "maps" => []
       }
 
@@ -195,7 +194,8 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     end
 
     test "multiple", %{client: client, queue_id: queue_id, queue_version: version} do
-      {:ok, queue_id: other_queue_id, queue_pid: _, queue_version: other_version} = setup_queue(2)
+      {:ok, queue_id: other_queue_id, queue_pid: _pid, queue_version: other_version} =
+        setup_queue(2)
 
       resp =
         Tachyon.join_queues!(client, [
@@ -242,19 +242,16 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     test "empty engines", %{client: client} do
       id = "emptyengines"
 
-      state =
-        Teiserver.Matchmaking.QueueServer.init_state(%{
+      AssetFixtures.drop_engines()
+
+      %{version: version} =
+        SupportMM.start_queue(%{
           id: id,
           name: id,
           team_size: 1,
           team_count: 2,
-          engines: [],
-          games: game_versions(),
           maps: map_attrs(id)
         })
-
-      :ok = start_queue(state)
-      version = state.queue.version
 
       assert %{"status" => "failed", "reason" => "internal_error"} =
                Tachyon.join_queues!(client, [%{id: id, version: version}])
@@ -263,20 +260,16 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     test "empty games", %{client: client} do
       id = "emptygames"
 
-      state =
-        Teiserver.Matchmaking.QueueServer.init_state(%{
+      AssetFixtures.drop_games()
+
+      %{version: version} =
+        SupportMM.start_queue(%{
           id: id,
           name: id,
           team_size: 1,
           team_count: 2,
-          engines: engine_versions(),
-          games: [],
           maps: map_attrs(id)
         })
-
-      version = state.queue.version
-
-      :ok = start_queue(state)
 
       assert %{"status" => "failed", "reason" => "internal_error"} =
                Tachyon.join_queues!(client, [%{id: id, version: version}])
@@ -285,20 +278,14 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     test "empty maps", %{client: client} do
       id = "emptymaps"
 
-      state =
-        Teiserver.Matchmaking.QueueServer.init_state(%{
+      %{version: version} =
+        SupportMM.start_queue(%{
           id: id,
           name: id,
           team_size: 1,
           team_count: 2,
-          engines: engine_versions(),
-          games: game_versions(),
           maps: []
         })
-
-      version = state.queue.version
-
-      :ok = start_queue(state)
 
       assert %{"status" => "failed", "reason" => "internal_error"} =
                Tachyon.join_queues!(client, [%{id: id, version: version}])
@@ -335,7 +322,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
                Tachyon.join_queues!(ctx.client, [%{id: ctx.queue_id, version: ctx.queue_version}])
 
       g2 = AssetFixtures.create_engine(%{name: "game1"})
-      Teiserver.Asset.set_engine_matchmaking(g2.id)
+      Asset.set_engine_matchmaking(g2.id)
       # when running many tests, or with --repeat-until-failure sometimes the
       # supervisors get restarted too many times without the sleep
       # I have no idea why a small sleep fixes it though :(
@@ -350,7 +337,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
                Tachyon.join_queues!(ctx.client, [%{id: ctx.queue_id, version: ctx.queue_version}])
 
       g2 = AssetFixtures.create_game(%{name: "game1"})
-      Teiserver.Asset.set_game_matchmaking(g2.id)
+      Asset.set_game_matchmaking(g2.id)
       assert %{"commandId" => "matchmaking/cancelled"} = Tachyon.recv_message!(ctx.client)
     end
   end
@@ -385,7 +372,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
 
       # also forcefully terminate the session, this simulates a player
       # crash without reconnection
-      session_pid = Player.SessionRegistry.lookup(user.id)
+      session_pid = SessionRegistry.lookup(user.id)
       assert is_pid(session_pid)
       ref = Player.monitor_session(user.id)
       Process.exit(session_pid, :kill)
@@ -402,7 +389,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
 
   describe "pairing" do
     defp setup_app(_context) do
-      owner = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
+      owner = GeneralTestLib.make_user(%{"roles" => ["Verified"]})
 
       app =
         OAuthFixtures.app_attrs(owner.id)
@@ -413,8 +400,8 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     end
 
     defp setup_user(app) do
-      user = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
-      token = OAuthFixtures.token_attrs(user.id, app) |> OAuthFixtures.create_token()
+      user = GeneralTestLib.make_user(%{"roles" => ["Verified"]})
+      token = OAuthFixtures.token_attrs(user, app) |> OAuthFixtures.create_token()
       client = Tachyon.connect(token)
       {:ok, %{user: user, token: token, client: client}}
     end
@@ -487,7 +474,9 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
       queue_pid: queue_pid,
       queue_version: version
     } do
-      [%{client: client}, _] = join_and_pair(app, %{id: queue_id, version: version}, queue_pid, 2)
+      [%{client: client}, _other] =
+        join_and_pair(app, %{id: queue_id, version: version}, queue_pid, 2)
+
       resp = Tachyon.join_queues!(client, [%{id: queue_id, version: version}])
       assert %{"status" => "failed", "reason" => "already_queued"} = resp
     end
@@ -552,11 +541,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
       {:ok, queue_id: q1v1_id, queue_pid: q1v1_pid, queue_version: version1v1} = setup_queue(1)
       {:ok, queue_id: q2v2_id, queue_pid: q2v2_pid, queue_version: version2v2} = setup_queue(2)
 
-      clients =
-        Enum.map(1..5, fn _ ->
-          {:ok, %{client: client}} = setup_user(app)
-          client
-        end)
+      clients = setup_clients(app, 5)
 
       [c1, c2, c3, c4, c5] = clients
 
@@ -601,11 +586,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     test "foundUpdate event", %{app: app} do
       {:ok, queue_id: q_id, queue_pid: q_pid, queue_version: version} = setup_queue(2)
 
-      clients =
-        Enum.map(1..4, fn _ ->
-          {:ok, %{client: client}} = setup_user(app)
-          client
-        end)
+      clients = setup_clients(app, 4)
 
       for client <- clients do
         assert %{"status" => "success"} =
@@ -635,11 +616,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
         queue_attrs(uuid, 1)
         |> mk_queue()
 
-      clients =
-        Enum.map(1..2, fn _ ->
-          {:ok, %{client: client}} = setup_user(app)
-          client
-        end)
+      clients = setup_clients(app, 2)
 
       for client <- clients do
         assert %{"status" => "success"} =
@@ -657,7 +634,7 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
       # the cpu.
       pairing_room_pid =
         DynamicSupervisor.which_children(Teiserver.Matchmaking.QueueSupervisor)
-        |> Enum.find(fn {_, _pid, _, m} ->
+        |> Enum.find(fn {_id, _pid, _type, m} ->
           m == [PairingRoom]
         end)
         |> elem(1)
@@ -718,6 +695,108 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     end
   end
 
+  describe "state after reconnection" do
+    setup [:setup_queue, :setup_app]
+
+    defp reconnect_self_matchmaking(token) do
+      client = Tachyon.connect(token, swallow_first_event: false)
+
+      %{"commandId" => "user/self", "data" => %{"user" => user}} =
+        Tachyon.recv_message!(client)
+
+      user["matchmaking"]
+    end
+
+    test "no matchmaking", %{app: app} do
+      {:ok, %{client: client, token: token}} = setup_user(app)
+      Tachyon.abrupt_disconnect!(client)
+
+      assert %{"state" => "no_matchmaking"} = reconnect_self_matchmaking(token)
+    end
+
+    test "queuing", %{app: app, queue_id: queue_id, queue_version: version} do
+      {:ok, %{client: client, token: token}} = setup_user(app)
+
+      assert %{"status" => "success"} =
+               Tachyon.join_queues!(client, [%{id: queue_id, version: version}])
+
+      Tachyon.abrupt_disconnect!(client)
+
+      assert %{"state" => "queuing", "queues" => [%{"id" => ^queue_id, "version" => ^version}]} =
+               reconnect_self_matchmaking(token)
+    end
+
+    test "found", %{app: app, queue_id: queue_id, queue_pid: queue_pid, queue_version: version} do
+      [%{client: client, token: token} | _others] =
+        join_and_pair(app, %{id: queue_id, version: version}, queue_pid, 2)
+
+      Tachyon.abrupt_disconnect!(client)
+
+      assert %{
+               "state" => "found",
+               "queue" => %{
+                 "id" => ^queue_id,
+                 "version" => ^version,
+                 "hasAlreadyReadied" => false,
+                 "timeoutAt" => timeout_at
+               },
+               "otherQueues" => []
+             } = reconnect_self_matchmaking(token)
+
+      assert timeout_at > DateTime.utc_now() |> DateTime.to_unix(:microsecond)
+    end
+
+    test "found reports the queues left behind", %{
+      app: app,
+      queue_id: queue_id,
+      queue_pid: queue_pid,
+      queue_version: version
+    } do
+      {:ok, other} = setup_queue(1)
+      other_id = other[:queue_id]
+      other_version = other[:queue_version]
+
+      {:ok, %{client: client, token: token}} = setup_user(app)
+      {:ok, %{client: other_client}} = setup_user(app)
+
+      assert %{"status" => "success"} =
+               Tachyon.join_queues!(client, [
+                 %{id: queue_id, version: version},
+                 %{id: other_id, version: other_version}
+               ])
+
+      assert %{"status" => "success"} =
+               Tachyon.join_queues!(other_client, [%{id: queue_id, version: version}])
+
+      send(queue_pid, :tick)
+      assert {:ok, %{"commandId" => "matchmaking/found"}} = Tachyon.recv_message(client)
+
+      Tachyon.abrupt_disconnect!(client)
+
+      assert %{
+               "state" => "found",
+               "queue" => %{"id" => ^queue_id},
+               "otherQueues" => [%{"id" => ^other_id, "version" => ^other_version}]
+             } = reconnect_self_matchmaking(token)
+    end
+
+    test "found after readying up", %{
+      app: app,
+      queue_id: queue_id,
+      queue_pid: queue_pid,
+      queue_version: version
+    } do
+      [%{client: client, token: token} | _others] =
+        join_and_pair(app, %{id: queue_id, version: version}, queue_pid, 2)
+
+      assert %{"status" => "success"} = Tachyon.matchmaking_ready!(client)
+      Tachyon.abrupt_disconnect!(client)
+
+      assert %{"state" => "found", "queue" => %{"hasAlreadyReadied" => true}} =
+               reconnect_self_matchmaking(token)
+    end
+  end
+
   describe "join with autohost" do
     setup [{Tachyon, :setup_client}, :setup_app, :setup_queue, {Tachyon, :setup_autohost}]
 
@@ -739,11 +818,18 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
 
       start_req = Tachyon.recv_message!(autohost_client)
       assert %{"commandId" => "autohost/start", "type" => "request", "data" => data} = start_req
+
+      assert %{
+               "gameOptions" => %{
+                 "mapmetadata_startpos" => "ImNvdWNvdSIK",
+                 "mapmetadata_startboxes_set" => "ImhlbGxvIgo="
+               }
+             } = data
+
       battle_id = data["battleId"]
 
       host_data = %{
         ips: ["127.0.0.1"],
-        # credo:disable-for-next-line Credo.Check.Readability.LargeNumbers
         port: 48912
       }
 
@@ -761,20 +847,26 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
       assert Enum.count(user_ids) == 2
 
       for user_id <- user_ids do
-        {user_id, _} = Integer.parse(user_id)
-        assert is_pid(Player.SessionRegistry.lookup(user_id))
+        {user_id, _remainder} = Integer.parse(user_id)
+        assert is_pid(SessionRegistry.lookup(user_id))
       end
 
-      # Map will be randomly selected so we first check if the first client's map is in the map pool
+      # Map will be randomly selected so we first check if the
+      # first client's map is in the map pool
       first_message = Tachyon.recv_message!(usr1.client)
+      %Asset.Engine{} = expected_engine = Asset.get_engine(in_matchmaking: true)
+      %Asset.Game{} = expected_game = Asset.get_game(in_matchmaking: true)
+      expected_engine_version = %{"version" => expected_engine.name}
+      expected_game_name = %{"springName" => expected_game.name}
 
       assert %{
                "commandId" => "battle/start",
                "data" => %{
-                 "ip" => _ip,
+                 "battleId" => _id,
+                 "ips" => [_ip],
                  "port" => _port,
-                 "engine" => %{"version" => "105.1.1-2590-gb9462a0 bar"},
-                 "game" => %{"springName" => "Beyond All Reason test-26929-d709d32"},
+                 "engine" => ^expected_engine_version,
+                 "game" => ^expected_game_name,
                  "map" => %{"springName" => spring_name}
                }
              } = first_message
@@ -789,10 +881,11 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
       assert %{
                "commandId" => "battle/start",
                "data" => %{
-                 "ip" => _ip,
+                 "battleId" => _id,
+                 "ips" => [_ip],
                  "port" => _port,
-                 "engine" => %{"version" => "105.1.1-2590-gb9462a0 bar"},
-                 "game" => %{"springName" => "Beyond All Reason test-26929-d709d32"},
+                 "engine" => ^expected_engine_version,
+                 "game" => ^expected_game_name,
                  "map" => %{"springName" => ^spring_name}
                }
              } = Tachyon.recv_message!(usr2.client)
@@ -809,16 +902,13 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
         assert info["status"] == "playing"
       end
 
-      battle = Teiserver.TachyonBattle.lookup(battle_id)
-      match_id = GenServer.call(battle, :get_match_id)
-      match = Teiserver.Battle.get_match!(match_id)
-      memberships = Teiserver.Battle.get_match_memberships(match_id)
+      match_id = TachyonBattle.get_match_id(battle_id)
+      match = Battle.get_match!(match_id)
+      memberships = Battle.get_match_memberships(match_id)
 
       assert match.map == spring_name
-      assert match.game_version in (game_versions() |> Enum.map(fn game -> game.spring_game end))
-
-      assert match.engine_version in (engine_versions()
-                                      |> Enum.map(fn engine -> engine.version end))
+      assert match.game_version == expected_game.name
+      assert match.engine_version == expected_engine.name
 
       assert match.started
       refute match.finished
@@ -840,8 +930,11 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
         )
       end
 
-      assert Polling.poll_until_some(fn -> Teiserver.Battle.get_match!(match_id).finished end)
-      memberships = Teiserver.Battle.get_match_memberships(match_id)
+      Tachyon.autohost_send_update_event(autohost_client, Tachyon.autohost_engine_quit(battle_id))
+
+      assert Polling.poll_until_some(fn -> Battle.get_match!(match_id).finished end)
+
+      memberships = Battle.get_match_memberships(match_id)
 
       for member <- memberships do
         if member.team_id == winning_team_id do
@@ -851,13 +944,13 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
         end
       end
 
-      Tachyon.autohost_send_update_event(autohost_client, Tachyon.autohost_engine_quit(battle_id))
-
       assert Polling.poll_until_true(fn ->
-               Teiserver.Game.count_rating_logs(search: [match_id: match_id]) == 2
+               Game.count_rating_logs(search: [match_id: match_id]) == 2
              end)
 
       for usr <- clients do
+        %{"commandId" => "battle/ended"} = Tachyon.recv_message!(usr.client)
+
         %{"commandId" => "user/updated", "data" => %{"users" => [%{"status" => "menu"}]}} =
           Tachyon.recv_message!(usr.client)
       end
@@ -896,9 +989,16 @@ defmodule Teiserver.Tachyon.MatchmakingTest do
     end
   end
 
+  defp setup_clients(app, amount) do
+    Enum.map(1..amount, fn _i ->
+      {:ok, %{client: client}} = setup_user(app)
+      client
+    end)
+  end
+
   defp join_and_pair(app, queue, queue_pid, number_of_player) do
     data =
-      Enum.map(1..number_of_player, fn _ ->
+      Enum.map(1..number_of_player, fn _i ->
         {:ok, %{client: client} = data} = setup_user(app)
         assert %{"status" => "success"} = Tachyon.join_queues!(client, [queue])
         data

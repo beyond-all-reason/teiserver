@@ -1,11 +1,13 @@
 defmodule TeiserverWeb.Tachyon.SystemTest do
-  use TeiserverWeb.ConnCase
-  alias Teiserver.Support.{Tachyon, Polling}
+  alias Teiserver.Helpers.GeneralTestLib
   alias Teiserver.OAuthFixtures
+  alias Teiserver.Support.Polling
+  alias Teiserver.Support.Tachyon
+  use TeiserverWeb.ConnCase
 
   describe "server stats" do
     defp setup_app(_context) do
-      owner = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
+      owner = GeneralTestLib.make_user(%{"roles" => ["Verified"]})
 
       app =
         OAuthFixtures.app_attrs(owner.id)
@@ -16,8 +18,8 @@ defmodule TeiserverWeb.Tachyon.SystemTest do
     end
 
     defp setup_user(app) do
-      user = Central.Helpers.GeneralTestLib.make_user(%{"data" => %{"roles" => ["Verified"]}})
-      token = OAuthFixtures.token_attrs(user.id, app) |> OAuthFixtures.create_token()
+      user = GeneralTestLib.make_user(%{"roles" => ["Verified"]})
+      token = OAuthFixtures.token_attrs(user, app) |> OAuthFixtures.create_token()
       client = Tachyon.connect(token)
       {:ok, %{user: user, token: token, client: client}}
     end

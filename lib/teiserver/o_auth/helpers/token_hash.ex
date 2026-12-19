@@ -1,58 +1,55 @@
 defmodule Teiserver.OAuth.TokenHash do
-  @moduledoc """
-  Hashing for OAuth token verifiers using SHA-256.
-  """
+  @moduledoc false
+
+  alias Ecto.Changeset
+  alias Plug.Crypto
 
   @spec hash_verifier(String.t()) :: String.t()
   def hash_verifier(verifier) do
     :crypto.hash(:sha256, verifier) |> Base.encode16(case: :lower)
   end
 
-  @spec verify_verifier(String.t(), String.t()) :: boolean()
-  def verify_verifier(verifier, stored_hash) do
-    Plug.Crypto.secure_compare(hash_verifier(verifier), stored_hash)
+  @spec valid_verifier?(String.t(), String.t()) :: boolean()
+  def valid_verifier?(verifier, stored_hash) do
+    verifier |> hash_verifier() |> Crypto.secure_compare(stored_hash)
   end
 
-  @doc """
-  Perform a dummy hash to prevent timing attacks when no record is found.
-  Equivalent in purpose to Argon2.no_user_verify/0 but for SHA-256.
-  """
-  @spec no_user_verify() :: false
-  def no_user_verify do
-    hash_verifier("dummy")
-    false
-  end
-
-  @doc """
-  Returns {selector, hashed_verifier, full_token}.
-  """
-  @spec generate_token() :: {String.t(), String.t(), String.t()}
+  @spec generate_token() :: String.t()
   def generate_token do
     selector = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
     verifier = :crypto.strong_rand_bytes(32) |> Base.encode16(case: :lower)
-    {selector, hash_verifier(verifier), "#{selector}.#{verifier}"}
+    "#{selector}.#{verifier}"
   end
 
-  @doc """
-  Like generate_token/0 but also returns the raw verifier. Only for testing.
-  """
-  @spec generate_token_for_test() :: {String.t(), String.t(), String.t(), String.t()}
-  def generate_token_for_test do
-    selector = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
-    verifier = :crypto.strong_rand_bytes(32) |> Base.encode16(case: :lower)
-    {selector, verifier, hash_verifier(verifier), "#{selector}.#{verifier}"}
-  end
+  # Existing tokens have no selector. Their full value is hashed during the
+  # migration so that they can still be used without storing the raw value.
+  @spec candidates(term()) :: [{String.t(), String.t()}]
+  def candidates(value) when is_binary(value) and byte_size(value) > 0 do
+    legacy = {"legacy:" <> hash_verifier(value), value}
 
-  @spec parse_token(String.t()) :: {:ok, {String.t(), String.t()}} | :error
-  def parse_token(token) when is_binary(token) do
-    case String.split(token, ".", parts: 2) do
+    case String.split(value, ".", parts: 2) do
       [selector, verifier] when byte_size(selector) > 0 and byte_size(verifier) > 0 ->
-        {:ok, {selector, verifier}}
+        [{selector, verifier}, legacy]
 
-      _ ->
-        :error
+      _other ->
+        [legacy]
     end
   end
 
-  def parse_token(_), do: :error
+  def candidates(_value), do: []
+
+  @doc false
+  def put_hash(changeset) do
+    case Changeset.get_change(changeset, :value) do
+      value when is_binary(value) and byte_size(value) > 0 ->
+        [{selector, verifier} | _rest] = candidates(value)
+
+        changeset
+        |> Changeset.put_change(:selector, selector)
+        |> Changeset.put_change(:hashed_verifier, hash_verifier(verifier))
+
+      _value ->
+        changeset
+    end
+  end
 end

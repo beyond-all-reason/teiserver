@@ -1,14 +1,18 @@
 defmodule Teiserver.OAuth.Token do
   @moduledoc false
+
+  alias Ecto.Changeset
+  alias Teiserver.Account
+  alias Teiserver.OAuth
+  alias Teiserver.OAuth.Libs.ScopeLib
+  alias Teiserver.OAuth.TokenHash
+
   use TeiserverWeb, :schema
 
-  alias Teiserver.OAuth
-
   typed_schema "oauth_tokens" do
+    field :value, :string, redact: true, virtual: true
     field :selector, :string
     field :hashed_verifier, :string, redact: true
-    field :value, :string, redact: true, virtual: true
-
     belongs_to :owner, Teiserver.Account.User
     belongs_to :application, OAuth.Application, primary_key: true
     field :scopes, {:array, :string}
@@ -29,8 +33,7 @@ defmodule Teiserver.OAuth.Token do
 
     token
     |> cast(attrs, [
-      :selector,
-      :hashed_verifier,
+      :value,
       :owner_id,
       :application_id,
       :scopes,
@@ -40,6 +43,7 @@ defmodule Teiserver.OAuth.Token do
       :bot_id
     ])
     |> cast_assoc(:refresh_token)
+    |> TokenHash.put_hash()
     |> validate_required([
       :selector,
       :hashed_verifier,
@@ -48,6 +52,25 @@ defmodule Teiserver.OAuth.Token do
       :expires_at,
       :type
     ])
-    |> Ecto.Changeset.validate_subset(:scopes, OAuth.Application.allowed_scopes())
+    |> Changeset.validate_subset(:scopes, attrs.original_scopes)
+    |> Changeset.validate_change(:scopes, fn :scopes, scopes ->
+      with owner when not is_nil(owner) <- get_owner(token, attrs),
+           :ok <- ScopeLib.all_scopes_allowed?(owner, scopes) do
+        []
+      else
+        # no owner will be caught by the other checks
+        nil ->
+          []
+
+        {:error, invalid_scopes} ->
+          [scopes: "not authorized for scopes #{Enum.join(invalid_scopes, ", ")}"]
+      end
+    end)
   end
+
+  defp get_owner(_tok, %{owner: %Account.User{} = owner}), do: owner
+  defp get_owner(_tok, %{bot: %Teiserver.Bot.Bot{} = bot}), do: bot
+  defp get_owner(%__MODULE__{owner: %Account.User{} = owner}, _attrs), do: owner
+  defp get_owner(%__MODULE__{bot: %Teiserver.Bot.Bot{} = bot}, _attrs), do: bot
+  defp get_owner(_tok, _attrs), do: nil
 end

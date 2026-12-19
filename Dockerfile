@@ -20,9 +20,9 @@
 #       teiserver
 #
 
-ARG ELIXIR_VERSION=1.19.4
-ARG OTP_VERSION=26.2.5.1
-ARG DEBIAN_VERSION=trixie-20251208
+ARG ELIXIR_VERSION=1.19.5
+ARG OTP_VERSION=28.5
+ARG DEBIAN_VERSION=trixie-20260518
 ARG BUILDER_IMAGE="docker.io/hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}"
 ARG RUNNER_IMAGE="docker.io/debian:${DEBIAN_VERSION}-slim"
 
@@ -47,22 +47,16 @@ RUN mix deps.get
 RUN mkdir config
 COPY config/config.exs config/
 
-# Need to also compiled dev to be able to compile static assets...
-COPY config/dev.exs config/
-RUN MIX_ENV=dev mix deps.compile
-
-# Now time to compile dependencies for prod.
+# Compile dependencies for prod.
 COPY config/prod.exs config/
 RUN mix deps.compile
 
 COPY priv priv
 COPY assets assets
-# The assets compilation works only in dev environment but files are needed for
-# the prod one... https://github.com/beyond-all-reason/teiserver/issues/238
-RUN MIX_ENV=dev mix assets.deploy
+COPY lib lib
+RUN mix assets.deploy
 
 # Compile for prod
-COPY lib lib
 RUN mix compile
 
 # Create release files

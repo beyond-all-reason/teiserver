@@ -3,11 +3,14 @@ defmodule Teiserver.Config do
   The Config context.
   """
 
-  import Ecto.Query, warn: false
+  alias Ecto.Changeset
+  alias Teiserver.Account.User
+  alias Teiserver.Config.SiteConfig
+  alias Teiserver.Config.UserConfig
+  alias Teiserver.Helper.NumberHelper
   alias Teiserver.Repo
 
-  alias Teiserver.Config.UserConfig
-  alias Teiserver.Data.Types, as: T
+  import Ecto.Query, warn: false
 
   def get_user_config_cache(%{assigns: %{current_user: nil}}, key) do
     get_user_config_default(key)
@@ -88,10 +91,10 @@ defmodule Teiserver.Config do
     end)
   end
 
-  @spec get_user_config(T.userid()) :: UserConfig.t() | nil
+  @spec get_user_config(User.id()) :: UserConfig.t() | nil
   def get_user_config(id), do: Repo.get(UserConfig, id)
 
-  @spec get_user_config(T.userid(), String.t()) :: UserConfig.t() | nil
+  @spec get_user_config(User.id(), String.t()) :: UserConfig.t() | nil
   def get_user_config(user_id, key) do
     query =
       from user_config in UserConfig,
@@ -186,7 +189,7 @@ defmodule Teiserver.Config do
 
   # User Config Types
   @spec get_user_config_types :: list()
-  def get_user_config_types() do
+  def get_user_config_types do
     Teiserver.store_get(:config_user_type_store, "all-config-types")
   end
 
@@ -196,7 +199,7 @@ defmodule Teiserver.Config do
   end
 
   @spec get_grouped_user_configs :: map()
-  def get_grouped_user_configs() do
+  def get_grouped_user_configs do
     Teiserver.store_get(:config_user_type_store, "all-config-types")
     |> Map.values()
     |> Enum.filter(fn c ->
@@ -280,14 +283,12 @@ defmodule Teiserver.Config do
     type = get_user_config_type(type_key)
 
     case type.type do
-      "integer" -> Teiserver.Helper.NumberHelper.int_parse(value)
+      "integer" -> NumberHelper.int_parse(value)
       "boolean" -> if value == "true", do: true, else: false
       "select" -> value
       "string" -> value
     end
   end
-
-  alias Teiserver.Config.SiteConfig
 
   @spec get_site_config_cache(String.t()) :: any
   def get_site_config_cache(key) do
@@ -317,8 +318,26 @@ defmodule Teiserver.Config do
     Repo.one(query)
   end
 
-  @spec update_site_config(String.t(), term()) :: :ok
+  @spec update_site_config(String.t(), term()) :: :ok | {:error, Changeset.t()}
   def update_site_config(key, value) do
+    case validate_site_config_value(get_site_config_type(key), value) do
+      {:ok, valid_value} ->
+        do_update_site_config(key, valid_value)
+
+      {:error, message} ->
+        changeset =
+          %SiteConfig{}
+          |> SiteConfig.changeset(%{key: key, value: to_string(value)})
+          |> Changeset.add_error(:value, message)
+
+        {:error, changeset}
+    end
+  end
+
+  defp validate_site_config_value(%{validate: validate}, value), do: validate.(value)
+  defp validate_site_config_value(_type, value), do: {:ok, value}
+
+  defp do_update_site_config(key, value) do
     query =
       from site_config in SiteConfig,
         where: site_config.key == ^key,
@@ -374,7 +393,7 @@ defmodule Teiserver.Config do
 
   # Site Config Types
   @spec get_site_config_types :: list()
-  def get_site_config_types() do
+  def get_site_config_types do
     Teiserver.store_get(:config_site_type_store, "all-config-types")
   end
 
@@ -384,7 +403,7 @@ defmodule Teiserver.Config do
   end
 
   @spec get_grouped_site_configs :: map
-  def get_grouped_site_configs() do
+  def get_grouped_site_configs do
     (Teiserver.store_get(:config_site_type_store, "all-config-types") || %{})
     |> Map.values()
     |> Enum.sort(fn c1, c2 ->
@@ -418,6 +437,9 @@ defmodule Teiserver.Config do
 
     -- Optional --
     label: The name shown to users, defaults to everything after the last full-stop character
+
+    validate: Called by `update_site_config/2` before writing a value. Returns
+      `{:ok, value_to_store}` or `{:error, field_error_message}`
 
     update_callback: A function of arity 1 which will be called on an updated value with the new value
   """
@@ -462,8 +484,8 @@ defmodule Teiserver.Config do
     type = get_site_config_type(type_key)
 
     case type.type do
-      "integer" -> Teiserver.Helper.NumberHelper.int_parse(value)
-      "float" -> Teiserver.Helper.NumberHelper.float_parse(value)
+      "integer" -> NumberHelper.int_parse(value)
+      "float" -> NumberHelper.float_parse(value)
       "boolean" -> if value == "true" or value == true, do: true, else: false
       "select" -> value
       "string" -> value

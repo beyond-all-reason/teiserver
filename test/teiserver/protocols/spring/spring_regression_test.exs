@@ -1,9 +1,10 @@
 defmodule Teiserver.SpringRegressionTest do
+  alias Teiserver.Common.PubsubListener
+  alias Teiserver.Lobby
   use Teiserver.ServerCase, async: false
   require Logger
-  alias Teiserver.Lobby
+
   import Teiserver.Helper.NumberHelper, only: [int_parse: 1]
-  alias Teiserver.Common.PubsubListener
 
   import Teiserver.TeiserverTestLib,
     only: [
@@ -40,7 +41,7 @@ defmodule Teiserver.SpringRegressionTest do
       _tags,
       battle_status,
       _battle_opened
-      | _
+      | _rest
     ] = reply
 
     assert opened =~ "BATTLEOPENED "
@@ -58,7 +59,6 @@ defmodule Teiserver.SpringRegressionTest do
 
     # Check the battle actually got created
     battle = Lobby.get_lobby(lobby_id)
-    assert battle != nil
     assert Enum.empty?(battle.players)
 
     # Now, lets see what we have in our pubsub
@@ -67,7 +67,8 @@ defmodule Teiserver.SpringRegressionTest do
     msg = hd(global_messages)
     assert msg.channel == "teiserver_global_lobby_updates"
     assert msg.event == :opened
-    assert is_map(msg.lobby)
+
+    assert %{id: ^lobby_id} = msg.lobby
 
     # Right, time to send an UPDATEBATTLEINFO command
     _send_raw(
@@ -81,6 +82,6 @@ defmodule Teiserver.SpringRegressionTest do
     msg = hd(global_messages)
     assert msg.channel == "teiserver_global_lobby_updates"
     assert msg.event == :updated_values
-    assert is_map(msg.new_values)
+    assert %{map_name: "Map name here"} = msg.new_values
   end
 end

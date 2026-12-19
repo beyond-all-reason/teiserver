@@ -24,15 +24,10 @@
   <div class="col-md-12">
     <div class={"card border-#{bsname}"}>
       <div class="card-body">
-        {render(
-          TeiserverWeb.Logging.ServerLogView,
-          "section_menu.html",
-          Map.merge(assigns, %{
-            quick_search: "",
-            show_search: false,
-            active: if(@today, do: "this_#{@unit}", else: "#{@unit}_list")
-          })
-        )}
+        <TeiserverWeb.Components.Logging.ServerViewLogComponents.section_menu
+          active={"#{@unit}_list"}
+          colour={bsname}
+        />
 
         <hr />
 
@@ -40,16 +35,11 @@
           <div class="col-md-12">
             <div class="float-end">
               <a
-                href={
-                  Routes.logging_match_log_path(
-                    @conn,
-                    :day_metrics_show,
-                    date_to_str(@date, format: :ymd)
-                  )
-                }
+                href={~p"/logging/match/day_metrics/show/#{date_to_str(@date, format: :ymd)}"}
                 class={"btn btn-outline-#{TeiserverWeb.Logging.MatchLogView.view_colour}"}
               >
-                {central_component("icon", icon: TeiserverWeb.Logging.MatchLogView.icon())} &nbsp;
+                <Fontawesome.icon icon={TeiserverWeb.Logging.MatchLogView.icon()} style="regular" />
+                &nbsp;
                 Match detail
               </a>
 
@@ -62,11 +52,11 @@
               <% end %>
             </div>
 
-            <%= if @date == Timex.today() do %>
+            <%= if @date == Date.utc_today() do %>
               <h3>Day to day metric: Today so far</h3>
             <% else %>
               <h3>
-                Day to day metric: {Timex.format!(@date, "{YYYY}-{0M}-{0D}, {WDfull}")}
+                Day to day metric: {Calendar.strftime(@date, "%Y-%m-%d, %A")}
               </h3>
             <% end %>
             <br /><br />
@@ -74,7 +64,7 @@
             <ul class="nav nav-tabs" role="tablist" id="the_tabs">
               <li class="nav-item">
                 <a href="#details_tab" role="tab" class="nav-link" data-bs-toggle="tab">
-                  {central_component("icon", icon: icon())} Details
+                  <Fontawesome.icon icon={icon()} style="regular" /> Details
                 </a>
               </li>
 
@@ -88,9 +78,10 @@
 
               <li class="nav-item">
                 <a href="#event_tab" role="tab" class="nav-link" data-bs-toggle="tab">
-                  {central_component("icon",
-                    icon: Teiserver.Telemetry.ComplexClientEventLib.icon()
-                  )} Events
+                  <Fontawesome.icon
+                    icon={Teiserver.Telemetry.ComplexClientEventLib.icon()}
+                    style="regular"
+                  /> Events
                 </a>
               </li>
 

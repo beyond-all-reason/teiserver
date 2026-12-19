@@ -1,16 +1,16 @@
 defmodule TeiserverWeb.NavComponents do
   @moduledoc false
-  use Phoenix.Component
-  # alias Phoenix.LiveView.JS
-  # import TeiserverWeb.Gettext
+  alias Phoenix.LiveView.JS
 
-  import Teiserver.Account.AuthLib, only: [allow?: 2, allow_any?: 2]
-  import Phoenix.HTML, only: [raw: 1]
+  use Phoenix.Component
 
   use Phoenix.VerifiedRoutes,
     endpoint: TeiserverWeb.Endpoint,
     router: TeiserverWeb.Router,
     statics: TeiserverWeb.static_paths()
+
+  import Teiserver.Account.Auth, only: [allow?: 2, allow_any?: 2]
+  import Phoenix.HTML, only: [raw: 1]
 
   @doc """
   <TeiserverWeb.NavComponents.top_nav_item active={active} route={route} icon={icon} />
@@ -49,7 +49,9 @@ defmodule TeiserverWeb.NavComponents do
         <a class="navbar-brand" href="/">
           <img src={~p"/images/logo/logo.svg"} alt="BAR Logo" style="height: 24px; width: auto;" />
         </a>
-
+        <div class="p-2 text-lg font-semibold" id="server_clock" phx-hook="ServerClock">
+          {DateTime.utc_now() |> Calendar.strftime("%H:%M")}
+        </div>
         <button
           class="navbar-toggler"
           type="button"
@@ -91,19 +93,7 @@ defmodule TeiserverWeb.NavComponents do
 
             <.top_nav_item text="Lobbies" active={@active == "lobbies"} route={~p"/battle/lobbies"} />
 
-            <.top_nav_item
-              text="Parties"
-              route={~p"/teiserver/account/parties"}
-              active={@active == "parties"}
-            />
-
             <.top_nav_item text="Matches" route={~p"/battle"} active={@active == "match"} />
-
-            <.top_nav_item
-              text="Leaderboard"
-              route={~p"/battle/ratings/leaderboard"}
-              active={@active == "leaderboard"}
-            />
 
             <.top_nav_item
               :if={allow_any?(@current_user, ~w(Contributor Overwatch))}
@@ -115,7 +105,7 @@ defmodule TeiserverWeb.NavComponents do
             <.top_nav_item
               :if={allow?(@current_user, "Moderator")}
               text="Users"
-              route={~p"/teiserver/admin/user"}
+              route={~p"/moderation/users"}
               active={@active == "teiserver_user"}
             />
 
@@ -129,7 +119,7 @@ defmodule TeiserverWeb.NavComponents do
             <.top_nav_item
               :if={allow_any?(@current_user, ~w(Contributor))}
               text="Admin"
-              route={~p"/teiserver/admin"}
+              route={~p"/admin"}
               active={@active == "admin"}
             />
           </ul>
@@ -152,6 +142,126 @@ defmodule TeiserverWeb.NavComponents do
         </div>
         <!-- Collapsible wrapper -->
       </div>
+    </nav>
+    """
+  end
+
+  @doc """
+  <TeiserverWeb.NavComponents.top_navbar_tw active={"string"} scope={@scope} />
+  """
+  attr :scope, :map, required: true
+  attr :active, :string, required: true
+
+  def top_navbar_tw(assigns) do
+    ~H"""
+    <nav>
+      <ul class="menu menu-horizontal w-full relative z-10 flex items-center gap-4 px-4 sm:px-6 lg:px-8 justify-end">
+        <li>
+          <div
+            phx-hook="ServerClock"
+            id="server_clock"
+            title="Server Time"
+            class="p-0 font-semibold text-lg hover:bg-inherit active:bg-inherit hover:cursor-default active:cursor-default active:text-inherit"
+          >
+            {DateTime.utc_now() |> Calendar.strftime("%H:%M")}
+          </div>
+        </li>
+        <li>
+          <%!--
+            Hiding this as when selected will swap to dark as part of tweaks made
+            to keep things consistent between system and dark mode. First loading of the site
+            will select this mode after which the user can select light or dark as desired.
+          --%>
+          <button
+            :if={false}
+            class="flex p-2 cursor-pointer [[data-theme=system]_&]:bg-blue-900"
+            phx-click={JS.dispatch("phx:set-theme")}
+            data-phx-theme="system"
+          >
+            <Fontawesome.icon icon="desktop" style="solid" class="opacity-75 hover:opacity-100" />
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            class="flex p-2 cursor-pointer rounded"
+            phx-click={JS.dispatch("phx:toggle-theme")}
+            title="Toggle light/dark theme"
+            aria-label="Toggle light/dark theme"
+          >
+            <Fontawesome.icon
+              icon="circle-half-stroke"
+              style="solid"
+              class="opacity-75 hover:opacity-100"
+            />
+          </button>
+        </li>
+        <li class={[@active == "home" && "menu-active"]}>
+          <.link href={~p"/"}>Home</.link>
+        </li>
+
+        <li
+          :if={allow?(@scope, "Admin")}
+          class={[@active == "admin" && "menu-active"]}
+        >
+          <.link href={~p"/admin"}>Admin</.link>
+        </li>
+
+        <li
+          :if={allow?(@scope, "Overwatch")}
+          class={[@active == "moderation" && "menu-active"]}
+        >
+          <.link href={~p"/moderation"}>Moderation</.link>
+        </li>
+
+        <li
+          :if={allow?(@scope, "Staff")}
+          class={[@active == "staff" && "menu-active"]}
+        >
+          <.link href={~p"/staff"}>Staff</.link>
+        </li>
+
+        <li
+          :if={allow?(@scope, "Server")}
+          class={[@active == "logging" && "menu-active"]}
+        >
+          <.link href={~p"/logging"}>Logging</.link>
+        </li>
+
+        <li
+          :if={allow_any?(@scope, ["Contributor", "Overwatch"])}
+          class={[@active == "reports" && "menu-active"]}
+        >
+          <.link href={~p"/teiserver/reports"}>Reports</.link>
+        </li>
+
+        <li :if={@scope} class={[@active == "chat" && "menu-active"]}>
+          <.link href={~p"/chat"}>Chat</.link>
+        </li>
+
+        <li :if={@scope} class={[@active == "lobbies" && "menu-active"]}>
+          <.link href={~p"/battle/lobbies"}>Lobbies</.link>
+        </li>
+
+        <li :if={@scope} class={[@active == "match" && "menu-active"]}>
+          <.link href={~p"/battle"}>Matches</.link>
+        </li>
+
+        <li class={[@active == "microblog" && "menu-active"]}>
+          <.link href={~p"/microblog"}>Blog</.link>
+        </li>
+
+        <li
+          :if={allow?(@scope, "Moderator")}
+          class={[@active == "users" && "menu-active"]}
+        >
+          <.link href={~p"/moderation/users"}>Users</.link>
+        </li>
+
+        <li :if={@scope}>
+          <.link href={~p"/logout"} method="delete">Log out</.link>
+        </li>
+      </ul>
     </nav>
     """
   end
@@ -253,6 +363,29 @@ defmodule TeiserverWeb.NavComponents do
   end
 
   @doc """
+  A square link used on menu pages, typically as part of a grid layout div.
+
+  <.menu_page_link
+    icon="icon"
+    url={~p""}
+  >
+    Text here
+  </.menu_page_link>
+  """
+  attr :url, :string, required: true
+  attr :icon, :string, required: true
+  slot :inner_block, required: true
+
+  def menu_page_link(assigns) do
+    ~H"""
+    <a href={@url} class="menu-link">
+      <Fontawesome.icon icon={@icon} size="4x" /><br />
+      <div class="mt-4 text-lg">{render_slot(@inner_block)}</div>
+    </a>
+    """
+  end
+
+  @doc """
   <.sub_menu_button bsname={bsname} icon={lib} active={true/false} url={url}>
     Text goes here
   </.sub_menu_button>
@@ -302,18 +435,18 @@ defmodule TeiserverWeb.NavComponents do
   end
 
   @doc """
-  <.section_menu_button bsname={bsname} icon={lib} active={true/false} url={url}>
+  <.section_menu_button_patch bsname={bsname} icon={lib} active={true/false} url={url}>
     Text goes here
-  </.section_menu_button>
+  </.section_menu_button_patch>
 
-  <.section_menu_button
+  <.section_menu_button_patch
       bsname={@view_colour}
       icon={StylingHelper.icon(:list)}
       active={@active == "index"}
       url={~p"/account/relationship"}
     >
       List
-    </.section_menu_button>
+    </.section_menu_button_patch>
   """
   attr :icon, :string, default: nil
   attr :url, :string, required: true
@@ -331,6 +464,53 @@ defmodule TeiserverWeb.NavComponents do
       <Fontawesome.icon :if={@icon} icon={@icon} style={if @active, do: "solid", else: "regular"} />
       {render_slot(@inner_block)}
     </.link>
+    """
+  end
+
+  @doc """
+  <.tw_section_menu_button bsname={bsname} icon={lib} active={true/false} url={url}>
+    Text goes here
+  </.tw_section_menu_button>
+  """
+  attr :icon, :string, default: nil
+  attr :url, :string, required: true
+  attr :active, :boolean, default: false
+  slot :inner_block, required: true
+
+  def tw_section_menu_button(assigns) do
+    assigns =
+      assigns
+      |> assign(:active_class, if(assigns[:active], do: "tab-active"))
+
+    ~H"""
+    <a href={@url} class={["tab", @active_class]}>
+      <Fontawesome.icon :if={@icon} icon={@icon} style="solid" /> &nbsp; {render_slot(@inner_block)}
+    </a>
+    """
+  end
+
+  @doc """
+  <.section_menu_link bsname={bsname} icon={lib} active={true/false} url={url}>
+    Text goes here
+  </.section_menu_link>
+  """
+  attr :icon, :string, default: nil
+  attr :url, :string, required: true
+  attr :active, :boolean, default: false
+  attr :class, :string, default: nil
+  slot :inner_block, required: true
+
+  def section_menu_link(assigns) do
+    assigns =
+      assigns
+      |> assign(:active_class, if(assigns[:active], do: "active"))
+
+    ~H"""
+    <li>
+      <a href={@url} class={["tab ", @class, @active_class]}>
+        <Fontawesome.icon :if={@icon} icon={@icon} style="solid" /> &nbsp; {render_slot(@inner_block)}
+      </a>
+    </li>
     """
   end
 

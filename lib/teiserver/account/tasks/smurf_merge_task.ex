@@ -1,12 +1,15 @@
 defmodule Teiserver.Account.SmurfMergeTask do
   @moduledoc false
-  alias Teiserver.{Account, Game}
-  alias Teiserver.Battle.BalanceLib
-  require Logger
-  alias Teiserver.Data.Types, as: T
-  # alias Teiserver.Repo
 
-  @spec perform(T.userid(), T.userid(), map()) :: :ok
+  alias Teiserver.Account
+  alias Teiserver.Account.User
+  alias Teiserver.Battle.BalanceLib
+  alias Teiserver.Game
+  alias Teiserver.Game.MatchRatingLib
+
+  require Logger
+
+  @spec perform(User.id(), User.id(), map()) :: :ok
   def perform(from_id, to_id, settings) do
     merge_ratings(from_id, to_id, settings["ratings"])
     # merge_actions(from_id, to_id, settings["reports"])
@@ -16,11 +19,11 @@ defmodule Teiserver.Account.SmurfMergeTask do
     :ok
   end
 
-  @spec merge_ratings(T.userid(), T.userid(), String.t()) :: :ok
+  @spec merge_ratings(User.id(), User.id(), String.t()) :: :ok
   defp merge_ratings(_from_id, _to_id, "false"), do: :ok
 
   defp merge_ratings(from_id, to_id, "true") do
-    season = Teiserver.Game.MatchRatingLib.active_season()
+    season = MatchRatingLib.active_season()
 
     to_ratings =
       Account.list_ratings(search: [user_id: to_id, season: season])
@@ -44,7 +47,7 @@ defmodule Teiserver.Account.SmurfMergeTask do
             skill: from_rating.skill,
             uncertainty: from_rating.uncertainty,
             leaderboard_rating: from_rating.leaderboard_rating,
-            last_updated: Timex.now(),
+            last_updated: DateTime.utc_now(),
             season: season
           })
 
@@ -53,7 +56,7 @@ defmodule Teiserver.Account.SmurfMergeTask do
             user_id: to_id,
             rating_type_id: rating_type_id,
             match_id: nil,
-            inserted_at: Timex.now(),
+            inserted_at: DateTime.utc_now(),
             season: season,
             value: %{
               reason: "Smurf adjustment",
@@ -69,7 +72,7 @@ defmodule Teiserver.Account.SmurfMergeTask do
     end)
   end
 
-  @spec merge_names(T.userid(), T.userid(), String.t()) :: :ok
+  @spec merge_names(User.id(), User.id(), String.t()) :: :ok
   defp merge_names(_from_id, _to_id, "false"), do: :ok
 
   defp merge_names(from_id, to_id, "true") do
@@ -90,20 +93,20 @@ defmodule Teiserver.Account.SmurfMergeTask do
     Account.update_user_stat(to_id, %{"previous_names" => new_previous})
   end
 
-  @spec merge_mutes(T.userid(), T.userid(), String.t()) :: :ok
+  @spec merge_mutes(User.id(), User.id(), String.t()) :: :ok
   defp merge_mutes(_from_id, _to_id, "false"), do: :ok
 
   defp merge_mutes(from_id, to_id, "true") do
-    Account.list_users(
-      search: [
-        data_contains_number: {"ignored", from_id}
+    Account.list_relationships(
+      where: [
+        to_user_id: from_id,
+        ignore: true
       ],
-      select: [:id],
-      limit: :infinity
+      select: [:from_user_id]
     )
-    |> Enum.each(fn %{id: ignorer_id} ->
+    |> Enum.each(fn %{from_user_id: ignorer_id} ->
       case Account.ignore_user(ignorer_id, to_id) do
-        {:ok, _} ->
+        {:ok, _relationship} ->
           :ok
 
         {:error, reason} ->

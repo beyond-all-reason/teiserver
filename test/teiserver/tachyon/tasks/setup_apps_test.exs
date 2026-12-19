@@ -1,18 +1,21 @@
 defmodule Teiserver.Tachyon.Tasks.SetupAppsTest do
-  use Teiserver.DataCase
-  alias Teiserver.OAuth.{Application, ApplicationQueries}
+  alias Teiserver.Helpers.GeneralTestLib
+  alias Teiserver.OAuth.Application
+  alias Teiserver.OAuth.ApplicationQueries
   alias Teiserver.Tachyon.Tasks.SetupApps
+  alias Teiserver.TeiserverTestLib
+  use Teiserver.DataCase
 
   setup _context do
     user =
-      Central.Helpers.GeneralTestLib.make_user(%{
-        "email" => "root@localhost",
-        "data" => %{"roles" => ["Verified"]}
+      GeneralTestLib.make_user(%{
+        "email" => "root@teiserver.local",
+        "roles" => ["Verified", "Admin"]
       })
 
     # because all the f*ing queries are using caches, without a way to disable that
     on_exit(fn ->
-      Teiserver.TeiserverTestLib.clear_cache(:users_lookup_id_with_email)
+      TeiserverTestLib.clear_cache(:users_lookup_id_with_email)
     end)
 
     {:ok, user: user}

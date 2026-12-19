@@ -1,19 +1,22 @@
 defmodule Teiserver.Telemetry.SimpleClientEventLib do
   @moduledoc false
-  use TeiserverWeb, :library_newform
-  alias Teiserver.Telemetry
-  alias Teiserver.Telemetry.{SimpleClientEvent, SimpleClientEventQueries}
+
   alias Phoenix.PubSub
+  alias Teiserver.Account.User
+  alias Teiserver.Telemetry
+  alias Teiserver.Telemetry.SimpleClientEvent
+  alias Teiserver.Telemetry.SimpleClientEventQueries
+  use TeiserverWeb, :library_newform
 
   @broadcast_event_types ~w(game_start:singleplayer:scenario_end)
 
   @spec colour :: atom
-  def colour(), do: :info2
+  def colour, do: :info2
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-grip-lines"
+  def icon, do: "fa-grip-lines"
 
-  @spec log_simple_client_event(T.userid(), String.t()) ::
+  @spec log_simple_client_event(User.id(), String.t()) ::
           {:error, Ecto.Changeset} | {:ok, SimpleClientEvent}
   def log_simple_client_event(userid, event_type_name) when is_integer(userid) do
     event_type_id = Telemetry.get_or_add_simple_client_event_type(event_type_name)
@@ -22,7 +25,7 @@ defmodule Teiserver.Telemetry.SimpleClientEventLib do
       create_simple_client_event(%{
         user_id: userid,
         event_type_id: event_type_id,
-        timestamp: Timex.now()
+        timestamp: DateTime.utc_now()
       })
 
     case result do
@@ -41,7 +44,7 @@ defmodule Teiserver.Telemetry.SimpleClientEventLib do
 
         result
 
-      _ ->
+      _error ->
         result
     end
   end

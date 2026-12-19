@@ -2,18 +2,22 @@ defmodule Teiserver.Battle.Tasks.PostMatchProcessTask do
   @moduledoc """
   Used to process data about a match after it has ended.
   """
-  use Oban.Worker, queue: :teiserver
 
-  alias Teiserver.{Account, Battle, Coordinator}
+  alias Teiserver.Account
+  alias Teiserver.Account.RecacheUserStatsTask
+  alias Teiserver.Battle
   alias Teiserver.Battle.MatchMembershipLib
-  alias Teiserver.Helper.NumberHelper
   alias Teiserver.Config
+  alias Teiserver.Coordinator
+  alias Teiserver.Game.MatchRatingLib
   alias Teiserver.Repo
+
+  use Oban.Worker, queue: :teiserver
   # alias Teiserver.Data.Types, as: T
 
   @impl Oban.Worker
   @spec perform(any) :: :ok
-  def perform(_) do
+  def perform(_job) do
     if Teiserver.cache_get(:application_metadata_cache, "teiserver_full_startup_completed") ==
          true do
       if Config.get_site_config_cache("system.Process matches") do
@@ -79,12 +83,12 @@ defmodule Teiserver.Battle.Tasks.PostMatchProcessTask do
       })
 
     # We pass match.id to ensure we re-query the match correctly
-    Teiserver.Game.MatchRatingLib.rate_match(match.id)
+    MatchRatingLib.rate_match(match.id)
 
     # Tell the host to re-rate some players
     usernames =
       match.members
-      |> Enum.map_join(" ", fn m -> Account.get_username(m.user_id) end)
+      |> Enum.map_join(" ", fn m -> Account.get_username_by_id(m.user_id) end)
 
     msg = "updateSkill #{usernames}"
     Coordinator.send_to_user(match.founder_id, msg)
@@ -95,12 +99,6 @@ defmodule Teiserver.Battle.Tasks.PostMatchProcessTask do
       export_data["players"]
       |> Map.new(fn stats -> {stats["accountId"], stats["win"] == 1} end)
 
-    # If users renamed after the start of the match but before it gets processed they couldn't be matched
-    # to their teamStats
-    name_map =
-      export_data["players"]
-      |> Map.new(fn stats -> {stats["accountId"], stats["name"]} end)
-
     host_game_duration = max(export_data["gameDuration"], 1)
     memberships = Battle.list_match_memberships(search: [match_id: match.id])
 
@@ -108,18 +106,6 @@ defmodule Teiserver.Battle.Tasks.PostMatchProcessTask do
       memberships
       |> Enum.map(fn m ->
         win = Map.get(win_map, to_string(m.user_id), false)
-        name = Map.get(name_map, to_string(m.user_id), Account.get_username(m.user_id))
-
-        stats =
-          export_data["teamStats"]
-          |> Map.get(name, %{})
-          |> Map.drop(~w(allyTeam frameNb))
-          |> Map.new(fn {k, v} ->
-            {k,
-             v
-             |> NumberHelper.int_parse()
-             |> round()}
-          end)
 
         player_data =
           export_data["players"]
@@ -135,14 +121,12 @@ defmodule Teiserver.Battle.Tasks.PostMatchProcessTask do
 
             Battle.update_match_membership(m, %{
               left_after: left_after,
-              win: win,
-              stats: stats
+              win: win
             })
 
-          _ ->
+          _other ->
             Battle.update_match_membership(m, %{
-              win: win,
-              stats: stats
+              win: win
             })
         end
 
@@ -160,18 +144,18 @@ defmodule Teiserver.Battle.Tasks.PostMatchProcessTask do
 
     memberships
     |> Enum.map(fn m ->
-      Teiserver.Account.RecacheUserStatsTask.match_processed(match, m.user_id)
+      RecacheUserStatsTask.match_processed(match, m.user_id)
     end)
   end
 
-  defp use_export_data(_), do: []
+  defp use_export_data(_match), do: []
 
   defp extract_export_data(%{data: %{"export_data" => _export_data}} = _match) do
     %{}
   end
 
-  defp extract_export_data(_), do: %{}
+  defp extract_export_data(_match), do: %{}
 
   defp hd_or_x([], x), do: x
-  defp hd_or_x([x | _], _x), do: x
+  defp hd_or_x([x | _rest], _x), do: x
 end

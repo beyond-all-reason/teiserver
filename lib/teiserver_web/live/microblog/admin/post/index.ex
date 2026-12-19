@@ -1,16 +1,17 @@
 defmodule TeiserverWeb.Microblog.Admin.PostLive.Index do
   @moduledoc false
-  use TeiserverWeb, :live_view
-  alias Teiserver.Microblog
 
-  @impl true
+  alias Teiserver.Microblog
+  use TeiserverWeb, :live_view
+
+  @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
     {:ok, socket}
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_params(params, _url, socket) do
-    case allow?(socket.assigns[:current_user], "Blog helper") do
+    case allow?(socket.assigns[:current_user], "Contributor") do
       true ->
         {:noreply, apply_action(socket, socket.assigns.live_action, params)}
 
@@ -29,7 +30,7 @@ defmodule TeiserverWeb.Microblog.Admin.PostLive.Index do
     |> assign(:view_colour, Microblog.colours())
   end
 
-  @impl true
+  @impl Phoenix.LiveView
   def handle_info({TeiserverWeb.Microblog.PostFormComponent, {:saved, _post}}, socket) do
     {:noreply,
      socket

@@ -15,16 +15,17 @@ defmodule Teiserver.Game.RatingLogsExport do
     "start_date" => ""
   })
   """
-  alias Teiserver.Helper.{DatePresets}
   alias Teiserver.Game
   alias Teiserver.Game.MatchRatingLib
+  alias Teiserver.Helper.DateHelper
+  alias Teiserver.Helper.DatePresets
   require Logger
 
   @spec icon() :: String.t()
-  def icon(), do: "fa-solid fa-layer-group"
+  def icon, do: "fa-solid fa-layer-group"
 
   @spec permissions() :: String.t()
-  def permissions(), do: "teiserver.admin"
+  def permissions, do: "teiserver.admin"
 
   @spec show_form(Plug.Conn.t()) :: map()
   def show_form(_conn) do
@@ -50,8 +51,8 @@ defmodule Teiserver.Game.RatingLogsExport do
       Game.list_rating_logs(
         search: [
           rating_type_id: rating_type_id,
-          inserted_after: Timex.to_datetime(start_date),
-          inserted_before: Timex.to_datetime(end_date)
+          inserted_after: DateHelper.to_datetime(start_date),
+          inserted_before: DateHelper.to_datetime(end_date)
         ],
         select: ~w(user_id rating_type_id match_id party_id value inserted_at)a,
         limit: :infinity

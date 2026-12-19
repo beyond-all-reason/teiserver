@@ -1,25 +1,39 @@
 defmodule Teiserver.Moderation do
   @moduledoc false
-  import Ecto.Query, warn: false
-  alias Teiserver.Repo
-  # require Logger
 
   alias Phoenix.PubSub
-  alias Teiserver.Data.Types, as: T
+  alias Teiserver.Account
+  alias Teiserver.Account.Scope
+  alias Teiserver.Account.User
   alias Teiserver.Helper.QueryHelpers
+  alias Teiserver.Logging.Helpers, as: LoggingHelper
+  alias Teiserver.Moderation.Action
+  alias Teiserver.Moderation.ActionLib
+  alias Teiserver.Moderation.AntiAbuseRecord
+  alias Teiserver.Moderation.AntiAbuseRecordQueries
+  alias Teiserver.Moderation.Ban
+  alias Teiserver.Moderation.BanLib
+  alias Teiserver.Moderation.BannedDomain
+  alias Teiserver.Moderation.BannedIP
+  alias Teiserver.Moderation.BannedPhrase
+  alias Teiserver.Moderation.LoadBannedDomainsTask
+  alias Teiserver.Moderation.LoadBannedIPsTask
+  alias Teiserver.Moderation.LoadBannedPhrasesTask
+  alias Teiserver.Moderation.RefreshUserRestrictionsTask
+  alias Teiserver.Moderation.Report
+  alias Teiserver.Moderation.ReportLib
+  alias Teiserver.Moderation.Response
+  alias Teiserver.Moderation.ResponseLib
+  alias Teiserver.Repo
 
-  alias Teiserver.{Account}
+  import Ecto.Query, warn: false
   import Teiserver.Logging.Helpers, only: [add_audit_log: 4]
-
-  alias Teiserver.Moderation.{Report, ReportLib}
 
   @spec icon :: String.t()
   defdelegate icon(), to: ReportLib
 
   @spec colour :: atom
   defdelegate colour(), to: ReportLib
-
-  def overwatch_icon(), do: "eye"
 
   @spec report_query(List.t()) :: Ecto.Query.t()
   def report_query(args) do
@@ -71,14 +85,15 @@ defmodule Teiserver.Moderation do
   @doc """
 
   """
-  @spec list_outstanding_reports_against_user(T.userid()) :: List.t()
-  @spec list_outstanding_reports_against_user(T.userid(), List.t()) :: List.t()
+  @spec list_outstanding_reports_against_user(User.id()) :: List.t()
+  @spec list_outstanding_reports_against_user(User.id(), List.t()) :: List.t()
   def list_outstanding_reports_against_user(userid, args \\ []) do
     search = [
       target_id: userid,
       no_result: true,
       closed: false,
-      inserted_after: Timex.shift(Timex.now(), days: -ReportLib.get_outstanding_report_max_days())
+      inserted_after:
+        DateTime.shift(DateTime.utc_now(), day: -ReportLib.get_outstanding_report_max_days())
     ]
 
     args = Keyword.put(args, :search, search)
@@ -241,70 +256,6 @@ defmodule Teiserver.Moderation do
     Report.changeset(report, %{})
   end
 
-  def create_report_group_and_report(report_params) do
-    report_group = get_or_make_report_group(report_params.target_id, report_params.match_id)
-
-    report_params =
-      Map.merge(report_params, %{
-        report_group_id: report_group.id
-      })
-
-    case create_report(report_params) do
-      {:ok, report} ->
-        {:ok, report_group} =
-          Teiserver.Moderation.update_report_group(report_group, %{
-            report_count: report_group.report_count + 1
-          })
-
-        {:ok, report_group, report}
-
-      result ->
-        result
-    end
-  end
-
-  alias Teiserver.Moderation.ReportGroupLib
-
-  @spec list_report_groups() :: [ComplexServerEventType.t()]
-  defdelegate list_report_groups(), to: ReportGroupLib
-
-  @spec list_report_groups(list) :: [ComplexServerEventType.t()]
-  defdelegate list_report_groups(args), to: ReportGroupLib
-
-  @spec count_report_groups(list) :: integer()
-  defdelegate count_report_groups(args), to: ReportGroupLib
-
-  @spec get_report_group!(non_neg_integer) :: ComplexServerEventType.t()
-  defdelegate get_report_group!(id), to: ReportGroupLib
-
-  @spec get_report_group!(non_neg_integer, list) :: ComplexServerEventType.t()
-  defdelegate get_report_group!(id, args), to: ReportGroupLib
-
-  @spec create_report_group() :: {:ok, ComplexServerEventType.t()} | {:error, Ecto.Changeset}
-  defdelegate create_report_group(), to: ReportGroupLib
-
-  @spec create_report_group(map) :: {:ok, ComplexServerEventType.t()} | {:error, Ecto.Changeset}
-  defdelegate create_report_group(attrs), to: ReportGroupLib
-
-  @spec update_report_group(ComplexServerEventType.t(), map) ::
-          {:ok, ComplexServerEventType.t()} | {:error, Ecto.Changeset}
-  defdelegate update_report_group(report_group, attrs), to: ReportGroupLib
-
-  @spec delete_report_group(ComplexServerEventType) ::
-          {:ok, ComplexServerEventType} | {:error, Ecto.Changeset}
-  defdelegate delete_report_group(report_group), to: ReportGroupLib
-
-  @spec change_report_group(ComplexServerEventType) :: Ecto.Changeset
-  defdelegate change_report_group(report_group), to: ReportGroupLib
-
-  @spec change_report_group(ComplexServerEventType, map) :: Ecto.Changeset
-  defdelegate change_report_group(report_group, attrs), to: ReportGroupLib
-
-  @spec get_or_make_report_group(T.userid(), T.match_id() | nil) :: ReportGroup.t()
-  defdelegate get_or_make_report_group(target_id, match_id), to: ReportGroupLib
-
-  alias Teiserver.Moderation.{Response, ResponseLib}
-
   @spec response_query(List.t()) :: Ecto.Query.t()
   def response_query(args) do
     response_query(nil, args)
@@ -350,7 +301,7 @@ defmodule Teiserver.Moderation do
       ** (Ecto.NoResultsError)
 
   """
-  @spec get_response!(non_neg_integer(), T.userid()) :: Response.t()
+  @spec get_response!(non_neg_integer(), User.id()) :: Response.t()
   def get_response!(report_id, user_id) do
     response_query(
       search: [
@@ -375,7 +326,7 @@ defmodule Teiserver.Moderation do
       nil
 
   """
-  @spec get_response(non_neg_integer(), T.userid()) :: Response.t() | nil
+  @spec get_response(non_neg_integer(), User.id()) :: Response.t() | nil
   def get_response(report_id, user_id) do
     response_query(
       search: [
@@ -490,8 +441,6 @@ defmodule Teiserver.Moderation do
     Response.changeset(response, %{})
   end
 
-  alias Teiserver.Moderation.{Action, ActionLib}
-
   @spec action_query(List.t()) :: Ecto.Query.t()
   def action_query(args) do
     action_query(nil, args)
@@ -584,8 +533,8 @@ defmodule Teiserver.Moderation do
       nil
 
   """
-  @spec get_action(Integer.t() | List.t()) :: Action.t()
-  @spec get_action(Integer.t(), List.t()) :: Action.t()
+  @spec get_action(Integer.t() | List.t()) :: Action.t() | nil
+  @spec get_action(Integer.t(), List.t()) :: Action.t() | nil
   def get_action(id) when not is_list(id) do
     action_query(id, [])
     |> Repo.one()
@@ -673,6 +622,43 @@ defmodule Teiserver.Moderation do
 
   def broadcast_update_action(v), do: v
 
+  @spec expire_warning_reminders(User.id() | nil) ::
+          {:ok, [Action.t()]} | {:error, Ecto.Changeset.t()}
+  def expire_warning_reminders(nil), do: {:ok, []}
+
+  def expire_warning_reminders(user_id) do
+    result =
+      Repo.transaction(fn ->
+        list_actions(
+          search: [
+            target_id: user_id,
+            expiry: "Unexpired only",
+            in_restrictions: "Warning reminder"
+          ],
+          limit: :infinity
+        )
+        |> Enum.map(fn action ->
+          case action |> Action.changeset(%{"expires" => DateTime.utc_now()}) |> Repo.update() do
+            {:ok, updated} -> updated
+            {:error, changeset} -> Repo.rollback(changeset)
+          end
+        end)
+      end)
+
+    with {:ok, updated_actions} <- result do
+      Enum.each(updated_actions, &broadcast_update_action({:ok, &1}))
+      {:ok, updated_actions}
+    end
+  end
+
+  # Used to remove all references to a given action prior to the deletion
+  # of the action
+  defp dereference_action_from_reports_query(%Action{id: action_id}) do
+    from report in Report,
+      where: report.result_id == ^action_id,
+      update: [set: [result_id: nil]]
+  end
+
   @doc """
   Deletes a Action.
 
@@ -687,7 +673,14 @@ defmodule Teiserver.Moderation do
   """
   @spec delete_action(Action.t()) :: {:ok, Action.t()} | {:error, Ecto.Changeset.t()}
   def delete_action(%Action{} = action) do
-    Repo.delete(action)
+    dereference_query = dereference_action_from_reports_query(action)
+
+    Repo.transact(fn ->
+      with {_count, _query} <- Repo.update_all(dereference_query, []),
+           {:ok, %Action{}} <- Repo.delete(action) do
+        {:ok, action}
+      end
+    end)
   end
 
   @doc """
@@ -703,272 +696,6 @@ defmodule Teiserver.Moderation do
   def change_action(%Action{} = action) do
     Action.changeset(action, %{})
   end
-
-  alias Teiserver.Moderation.{Proposal, ProposalLib}
-
-  @spec proposal_query(List.t()) :: Ecto.Query.t()
-  def proposal_query(args) do
-    proposal_query(nil, args)
-  end
-
-  @spec proposal_query(Integer.t(), List.t()) :: Ecto.Query.t()
-  def proposal_query(id, args) do
-    ProposalLib.query_proposals()
-    |> ProposalLib.search(%{id: id})
-    |> ProposalLib.search(args[:search])
-    |> ProposalLib.preload(args[:preload])
-    |> ProposalLib.order_by(args[:order_by])
-    |> QueryHelpers.query_select(args[:select])
-  end
-
-  @doc """
-  Returns the list of proposals.
-
-  ## Examples
-
-      iex> list_proposals()
-      [%Proposal{}, ...]
-
-  """
-  @spec list_proposals(List.t()) :: List.t()
-  def list_proposals(args \\ []) do
-    proposal_query(args)
-    |> QueryHelpers.limit_query(args[:limit] || 50)
-    |> Repo.all()
-  end
-
-  @doc """
-  Gets a single proposal.
-
-  Raises `Ecto.NoResultsError` if the Proposal does not exist.
-
-  ## Examples
-
-      iex> get_proposal!(123)
-      %Proposal{}
-
-      iex> get_proposal!(456)
-      ** (Ecto.NoResultsError)
-
-  """
-  @spec get_proposal!(Integer.t() | List.t()) :: Proposal.t()
-  @spec get_proposal!(Integer.t(), List.t()) :: Proposal.t()
-  def get_proposal!(id) when not is_list(id) do
-    proposal_query(id, [])
-    |> Repo.one!()
-  end
-
-  def get_proposal!(args) do
-    proposal_query(nil, args)
-    |> Repo.one!()
-  end
-
-  def get_proposal!(id, args) do
-    proposal_query(id, args)
-    |> Repo.one!()
-  end
-
-  # Uncomment this if needed, default files do not need this function
-  # @doc """
-  # Gets a single proposal.
-
-  # Returns `nil` if the Proposal does not exist.
-
-  # ## Examples
-
-  #     iex> get_proposal(123)
-  #     %Proposal{}
-
-  #     iex> get_proposal(456)
-  #     nil
-
-  # """
-  # def get_proposal(id, args \\ []) when not is_list(id) do
-  #   proposal_query(id, args)
-  #   |> Repo.one
-  # end
-
-  @doc """
-  Creates a proposal.
-
-  ## Examples
-
-      iex> create_proposal(%{field: value})
-      {:ok, %Proposal{}}
-
-      iex> create_proposal(%{field: bad_value})
-      {:error, %Ecto.Changeset{}}
-
-  """
-  @spec create_proposal(map()) :: {:ok, Proposal.t()} | {:error, Ecto.Changeset.t()}
-  def create_proposal(attrs \\ %{}) do
-    %Proposal{}
-    |> Proposal.changeset(attrs)
-    |> Repo.insert()
-    |> broadcast_create_proposal()
-  end
-
-  def broadcast_create_proposal({:ok, proposal}) do
-    PubSub.broadcast(
-      Teiserver.PubSub,
-      "global_moderation",
-      %{
-        channel: "global_moderation",
-        event: :new_proposal,
-        proposal: proposal
-      }
-    )
-
-    {:ok, proposal}
-  end
-
-  def broadcast_create_proposal(v), do: v
-
-  @doc """
-  Updates a proposal.
-
-  ## Examples
-
-      iex> update_proposal(proposal, %{field: new_value})
-      {:ok, %Proposal{}}
-
-      iex> update_proposal(proposal, %{field: bad_value})
-      {:error, %Ecto.Changeset{}}
-
-  """
-  @spec update_proposal(Proposal.t(), map()) ::
-          {:ok, Proposal.t()} | {:error, Ecto.Changeset.t()}
-  def update_proposal(%Proposal{} = proposal, attrs) do
-    proposal
-    |> Proposal.changeset(attrs)
-    |> Repo.update()
-    |> broadcast_update_proposal()
-  end
-
-  def broadcast_update_proposal({:ok, proposal}) do
-    PubSub.broadcast(
-      Teiserver.PubSub,
-      "global_moderation",
-      %{
-        channel: "global_moderation",
-        event: :updated_proposal,
-        proposal: proposal
-      }
-    )
-
-    {:ok, proposal}
-  end
-
-  def broadcast_update_proposal(v), do: v
-
-  @doc """
-  Deletes a Proposal.
-
-  ## Examples
-
-      iex> delete_proposal(proposal)
-      {:ok, %Proposal{}}
-
-      iex> delete_proposal(proposal)
-      {:error, %Ecto.Changeset{}}
-
-  """
-  @spec delete_proposal(Proposal.t()) :: {:ok, Proposal.t()} | {:error, Ecto.Changeset.t()}
-  def delete_proposal(%Proposal{} = proposal) do
-    Repo.delete(proposal)
-  end
-
-  @doc """
-  Returns an `%Ecto.Changeset{}` for tracking proposal changes.
-
-  ## Examples
-
-      iex> change_proposal(proposal)
-      %Ecto.Changeset{source: %Proposal{}}
-
-  """
-  @spec change_proposal(Proposal.t()) :: Ecto.Changeset.t()
-  def change_proposal(%Proposal{} = proposal) do
-    Proposal.changeset(proposal, %{})
-  end
-
-  alias Teiserver.Moderation.{ProposalVote, ProposalVoteLib}
-
-  @doc """
-  Gets a single proposal_vote.
-
-  Raises `Ecto.NoResultsError` if the ProposalVote does not exist.
-
-  ## Examples
-
-      iex> get_proposal_vote(123)
-      %ProposalVote{}
-
-      iex> get_proposal_vote(456)
-      nil
-
-  """
-  @spec get_proposal_vote(T.userid(), integer()) :: ProposalVote.t() | nil
-  def get_proposal_vote(user_id, proposal_id) do
-    ProposalVoteLib.query_proposal_votes()
-    |> ProposalVoteLib.search(user_id: user_id, proposal_id: proposal_id)
-    |> Repo.one()
-  end
-
-  def create_proposal_vote(attrs \\ %{}) do
-    %ProposalVote{}
-    |> ProposalVote.changeset(attrs)
-    |> Repo.insert()
-  end
-
-  @doc """
-  Updates a proposal_vote.
-
-  ## Examples
-
-      iex> update_proposal_vote(proposal_vote, %{field: new_value})
-      {:ok, %ProposalVote{}}
-
-      iex> update_proposal_vote(proposal_vote, %{field: bad_value})
-      {:error, %Ecto.Changeset{}}
-
-  """
-  def update_proposal_vote(%ProposalVote{} = proposal_vote, attrs) do
-    proposal_vote
-    |> ProposalVote.changeset(attrs)
-    |> Repo.update()
-  end
-
-  @doc """
-  Deletes a ProposalVote.
-
-  ## Examples
-
-      iex> delete_proposal_vote(proposal_vote)
-      {:ok, %ProposalVote{}}
-
-      iex> delete_proposal_vote(proposal_vote)
-      {:error, %Ecto.Changeset{}}
-
-  """
-  def delete_proposal_vote(%ProposalVote{} = proposal_vote) do
-    Repo.delete(proposal_vote)
-  end
-
-  @doc """
-  Returns an `%Ecto.Changeset{}` for tracking proposal_vote changes.
-
-  ## Examples
-
-      iex> change_proposal_vote(proposal_vote)
-      %Ecto.Changeset{source: %ProposalVote{}}
-
-  """
-  def change_proposal_vote(%ProposalVote{} = proposal_vote) do
-    ProposalVote.changeset(proposal_vote, %{})
-  end
-
-  alias Teiserver.Moderation.{Ban, BanLib}
 
   @spec ban_query(List.t()) :: Ecto.Query.t()
   def ban_query(args) do
@@ -1154,27 +881,26 @@ defmodule Teiserver.Moderation do
   end
 
   # Others
-  @spec unbridge_user(nil | T.user() | T.userid(), String.t(), non_neg_integer(), String.t()) ::
+  @spec unbridge_user(nil | User.t() | User.id(), String.t(), non_neg_integer(), String.t()) ::
           any
   def unbridge_user(userid, message, flagged_word_count, location) when is_integer(userid) do
-    unbridge_user(Account.get_user_by_id(userid), message, flagged_word_count, location)
+    unbridge_user(Account.get_user(userid), message, flagged_word_count, location)
   end
 
-  def unbridge_user(nil, _, _, _), do: :no_user
+  def unbridge_user(nil, _message, _flagged_word_count, _location), do: :no_user
 
   def unbridge_user(user, message, flagged_word_count, location) do
-    if not Teiserver.CacheUser.is_restricted?(user, ["Bridging"]) do
+    if not Account.restricted?(user, ["Bridging"]) do
       {:ok, _action} =
         create_action(%{
           target_id: user.id,
           reason: "Automod detected flagged words in '#{message}'",
           restrictions: ["Bridging"],
-          score_modifier: 100,
           hidden: true,
-          expires: Timex.now() |> Timex.shift(years: 1200)
+          expires: DateTime.shift(DateTime.utc_now(), year: 1200)
         })
 
-      Teiserver.Moderation.RefreshUserRestrictionsTask.refresh_user(user.id)
+      RefreshUserRestrictionsTask.refresh_user(user.id)
 
       client = Account.get_client_by_id(user.id) || %{ip: "no client"}
 
@@ -1184,5 +910,517 @@ defmodule Teiserver.Moderation do
         location: location
       })
     end
+  end
+
+  @doc """
+  Returns the list of banned_domains.
+
+  ## Examples
+
+      iex> list_banned_domains()
+      [%BannedDomain{}, ...]
+
+  """
+  def list_banned_domains do
+    Repo.all(BannedDomain)
+  end
+
+  @spec list_banned_domains_cache() :: MapSet.t(String.t())
+  def list_banned_domains_cache do
+    Teiserver.cache_get(:application_metadata_cache, "banned_domains", MapSet.new())
+  end
+
+  @spec banned_domain?(String.t()) :: boolean()
+  def banned_domain?(email) do
+    case String.split(email, "@") do
+      [_start, domain] ->
+        banned_domains = list_banned_domains_cache()
+
+        domain
+        |> String.downcase()
+        |> domain_segments()
+        |> Enum.any?(&MapSet.member?(banned_domains, &1))
+
+      _no_email ->
+        false
+    end
+  end
+
+  # Given a full email domain such as sub.domain.foo.bar
+  # will return a diminishing list of the dot-separated
+  # parts of the list, e.g.
+  # ["sub.domain.foo.bar", "domain.foo.bar", "foo.bar", "bar"]
+  defp domain_segments(domain) do
+    String.split(domain, ".")
+    |> Enum.reverse()
+    |> Enum.scan(fn elem, acc ->
+      elem <> "." <> acc
+    end)
+  end
+
+  @doc """
+  Gets a single banned_domain.
+
+  Raises `Ecto.NoResultsError` if the Banned domain does not exist.
+
+  ## Examples
+
+      iex> get_banned_domain!(123)
+      %BannedDomain{}
+
+      iex> get_banned_domain!(456)
+      ** (Ecto.NoResultsError)
+
+  """
+  def get_banned_domain!(id), do: Repo.get!(BannedDomain, id)
+
+  @doc """
+  Creates a banned_domain.
+
+  ## Examples
+
+      iex> create_banned_domain(%{field: value})
+      {:ok, %BannedDomain{}}
+
+      iex> create_banned_domain(%{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def create_banned_domain(attrs \\ %{}) do
+    %BannedDomain{}
+    |> BannedDomain.changeset(attrs)
+    |> Repo.insert()
+    |> LoadBannedDomainsTask.cache_if_ok()
+  end
+
+  @doc """
+  Updates a banned_domain.
+
+  ## Examples
+
+      iex> update_banned_domain(banned_domain, %{field: new_value})
+      {:ok, %BannedDomain{}}
+
+      iex> update_banned_domain(banned_domain, %{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def update_banned_domain(%BannedDomain{} = banned_domain, attrs) do
+    banned_domain
+    |> BannedDomain.changeset(attrs)
+    |> Repo.update()
+    |> LoadBannedDomainsTask.cache_if_ok()
+  end
+
+  @doc """
+  Deletes a banned_domain.
+
+  ## Examples
+
+      iex> delete_banned_domain(banned_domain)
+      {:ok, %BannedDomain{}}
+
+      iex> delete_banned_domain(banned_domain)
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def delete_banned_domain(%BannedDomain{} = banned_domain) do
+    Repo.delete(banned_domain)
+    |> LoadBannedDomainsTask.cache_if_ok()
+  end
+
+  @doc """
+  Returns an `%Ecto.Changeset{}` for tracking banned_domain changes.
+
+  ## Examples
+
+      iex> change_banned_domain(banned_domain)
+      %Ecto.Changeset{data: %BannedDomain{}}
+
+  """
+  def change_banned_domain(%BannedDomain{} = banned_domain, attrs \\ %{}) do
+    BannedDomain.changeset(banned_domain, attrs)
+  end
+
+  @doc """
+  Returns the list of banned_ips.
+
+  ## Examples
+
+      iex> list_banned_ips()
+      [%BannedIP{}, ...]
+
+  """
+  def list_banned_ips do
+    Repo.all(BannedIP)
+  end
+
+  @spec list_banned_ips_cache :: MapSet.t(BannedIP.t())
+  def list_banned_ips_cache do
+    Teiserver.cache_get(:application_metadata_cache, "banned_ip_ranges", MapSet.new())
+  end
+
+  @doc """
+  Gets a single banned_ip.
+
+  Raises `Ecto.NoResultsError` if the Banned ip does not exist.
+
+  ## Examples
+
+      iex> get_banned_ip!(123)
+      %BannedIP{}
+
+      iex> get_banned_ip!(456)
+      ** (Ecto.NoResultsError)
+
+  """
+  def get_banned_ip!(id), do: Repo.get!(BannedIP, id)
+
+  def get_banned_ip(id), do: Repo.get(BannedIP, id)
+
+  @doc """
+  Creates a banned_ip.
+
+  ## Examples
+
+      iex> create_banned_ip(%{field: value})
+      {:ok, %BannedIP{}}
+
+      iex> create_banned_ip(%{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def create_banned_ip(attrs \\ %{}) do
+    %BannedIP{}
+    |> BannedIP.changeset(attrs)
+    |> Repo.insert()
+    |> LoadBannedIPsTask.cache_if_ok()
+  end
+
+  @doc """
+  Updates a banned_ip.
+
+  ## Examples
+
+      iex> update_banned_ip(banned_ip, %{field: new_value})
+      {:ok, %BannedIP{}}
+
+      iex> update_banned_ip(banned_ip, %{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def update_banned_ip(%BannedIP{} = banned_ip, attrs) do
+    banned_ip
+    |> BannedIP.changeset(attrs)
+    |> Repo.update()
+    |> LoadBannedIPsTask.cache_if_ok()
+  end
+
+  @doc """
+  Deletes a banned_ip.
+
+  ## Examples
+
+      iex> delete_banned_ip(banned_ip)
+      {:ok, %BannedIP{}}
+
+      iex> delete_banned_ip(banned_ip)
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def delete_banned_ip(%BannedIP{} = banned_ip) do
+    Repo.delete(banned_ip)
+    |> LoadBannedIPsTask.cache_if_ok()
+  end
+
+  @doc """
+  Returns an `%Ecto.Changeset{}` for tracking banned_ip changes.
+
+  ## Examples
+
+      iex> change_banned_ip(banned_ip)
+      %Ecto.Changeset{data: %BannedIP{}}
+
+  """
+  def change_banned_ip(%BannedIP{} = banned_ip, attrs \\ %{}) do
+    BannedIP.changeset(banned_ip, attrs)
+  end
+
+  @spec banned_ip?(String.t() | nil) :: boolean()
+  def banned_ip?(nil), do: false
+
+  def banned_ip?(ip) do
+    case IP.from_string(ip) do
+      {:ok, ip} ->
+        list_banned_ips_cache()
+        |> Enum.any?(fn x -> ip in x end)
+
+      {:error, :einval} ->
+        false
+    end
+  end
+
+  @doc """
+  Returns the list of banned_phrases.
+
+  ## Examples
+
+      iex> list_banned_phrases()
+      [%BannedPhrase{}, ...]
+
+  """
+  def list_banned_phrases do
+    Repo.all(BannedPhrase)
+  end
+
+  @spec list_banned_phrases_cache(String.t() | nil) :: [BannedPhrase.t()]
+  def list_banned_phrases_cache(use_case) do
+    use_case = use_case || "all"
+    Teiserver.cache_get(:application_metadata_cache, "banned_phrases/#{use_case}", [])
+  end
+
+  @doc """
+  Gets a single banned_phrase.
+
+  Raises `Ecto.NoResultsError` if the Banned phrase does not exist.
+
+  ## Examples
+
+      iex> get_banned_phrase!(123)
+      %BannedPhrase{}
+
+      iex> get_banned_phrase!(456)
+      ** (Ecto.NoResultsError)
+
+  """
+  def get_banned_phrase!(id), do: Repo.get!(BannedPhrase, id)
+
+  @doc """
+  Creates a banned_phrase.
+
+  ## Examples
+
+      iex> create_banned_phrase(%{field: value})
+      {:ok, %BannedPhrase{}}
+
+      iex> create_banned_phrase(%{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def create_banned_phrase(attrs \\ %{}) do
+    %BannedPhrase{}
+    |> BannedPhrase.changeset(attrs)
+    |> Repo.insert()
+    |> LoadBannedPhrasesTask.cache_if_ok()
+  end
+
+  @doc """
+  Updates a banned_phrase.
+
+  ## Examples
+
+      iex> update_banned_phrase(banned_phrase, %{field: new_value})
+      {:ok, %BannedPhrase{}}
+
+      iex> update_banned_phrase(banned_phrase, %{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def update_banned_phrase(%BannedPhrase{} = banned_phrase, attrs) do
+    banned_phrase
+    |> BannedPhrase.changeset(attrs)
+    |> Repo.update()
+    |> LoadBannedPhrasesTask.cache_if_ok()
+  end
+
+  @doc """
+  Deletes a banned_phrase.
+
+  ## Examples
+
+      iex> delete_banned_phrase(banned_phrase)
+      {:ok, %BannedPhrase{}}
+
+      iex> delete_banned_phrase(banned_phrase)
+      {:error, %Ecto.Changeset{}}
+
+  """
+  def delete_banned_phrase(%BannedPhrase{} = banned_phrase) do
+    Repo.delete(banned_phrase)
+    |> LoadBannedPhrasesTask.cache_if_ok()
+  end
+
+  @doc """
+  Returns an `%Ecto.Changeset{}` for tracking banned_phrase changes.
+
+  ## Examples
+
+      iex> change_banned_phrase(banned_phrase)
+      %Ecto.Changeset{data: %BannedPhrase{}}
+
+  """
+  def change_banned_phrase(%BannedPhrase{} = banned_phrase, attrs \\ %{}) do
+    BannedPhrase.changeset(banned_phrase, attrs)
+  end
+
+  # VPNs
+  @spec list_vpn_cache :: MapSet.t(String.t())
+  def list_vpn_cache do
+    Teiserver.cache_get(:application_metadata_cache, "banned_vpn_ranges", MapSet.new())
+  end
+
+  @spec vpn_ip?(String.t() | nil) :: boolean()
+  def vpn_ip?(nil), do: false
+
+  def vpn_ip?(ip) do
+    case IP.from_string(ip) do
+      {:ok, ip} ->
+        list_vpn_cache()
+        |> Enum.any?(fn x -> ip in x end)
+
+      {:error, :einval} ->
+        false
+    end
+  end
+
+  @doc """
+  Returns an `%Ecto.Changeset{}` for tracking anti_abuse_record changes.
+
+  ## Examples
+
+      iex> change_anti_abuse_record(anti_abuse_record)
+      %Ecto.Changeset{source: %AntiAbuseRecord{}}
+
+  """
+  @spec change_anti_abuse_record(AntiAbuseRecord.t()) :: Ecto.Changeset.t()
+  def change_anti_abuse_record(%AntiAbuseRecord{} = anti_abuse_record) do
+    AntiAbuseRecord.changeset(anti_abuse_record, %{})
+  end
+
+  @doc """
+  Gets a single anti_abuse_record.
+
+  Returns `nil` if the AntiAbuseRecord does not exist.
+
+  ## Examples
+
+      iex> get_anti_abuse_record(123, scope)
+      %AntiAbuseRecord{}
+
+      iex> get_anti_abuse_record(456, scope)
+      nil
+
+  """
+  def get_anti_abuse_record(id, %Scope{} = scope) do
+    AntiAbuseRecordQueries.anti_abuse_records()
+    |> AntiAbuseRecordQueries.where_id(id)
+    |> Repo.one()
+    |> log_anti_abuse_record_access(scope, :get)
+  end
+
+  @doc """
+  Creates a anti_abuse_record.
+
+  ## Examples
+
+      iex> create_anti_abuse_record(%{field: value})
+      {:ok, %AntiAbuseRecord{}}
+
+      iex> create_anti_abuse_record(%{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  @spec create_anti_abuse_record(map(), Scope.t()) ::
+          {:ok, AntiAbuseRecord.t()} | {:error, Ecto.Changeset.t()}
+  def create_anti_abuse_record(attrs, %Scope{} = scope) do
+    %AntiAbuseRecord{}
+    |> AntiAbuseRecord.changeset(attrs)
+    |> Repo.insert()
+    |> log_anti_abuse_record_access(scope, :create)
+  end
+
+  @doc """
+  Updates a anti_abuse_record.
+
+  ## Examples
+
+      iex> update_anti_abuse_record(anti_abuse_record, %{field: new_value})
+      {:ok, %AntiAbuseRecord{}}
+
+      iex> update_anti_abuse_record(anti_abuse_record, %{field: bad_value})
+      {:error, %Ecto.Changeset{}}
+
+  """
+  @spec update_anti_abuse_record(AntiAbuseRecord.t(), map(), Scope.t()) ::
+          {:ok, AntiAbuseRecord.t()} | {:error, Ecto.Changeset.t()}
+  def update_anti_abuse_record(%AntiAbuseRecord{} = anti_abuse_record, attrs, scope) do
+    anti_abuse_record
+    |> AntiAbuseRecord.changeset(attrs)
+    |> Repo.update()
+    |> log_anti_abuse_record_access(scope, :update)
+  end
+
+  @doc """
+  Deletes a AntiAbuseRecord.
+
+  ## Examples
+
+      iex> delete_anti_abuse_record(anti_abuse_record)
+      {:ok, %AntiAbuseRecord{}}
+
+      iex> delete_anti_abuse_record(anti_abuse_record)
+      {:error, %Ecto.Changeset{}}
+
+  """
+  @spec delete_anti_abuse_record(AntiAbuseRecord.t(), Scope.t()) ::
+          {:ok, AntiAbuseRecord.t()} | {:error, Ecto.Changeset.t()}
+  def delete_anti_abuse_record(%AntiAbuseRecord{} = anti_abuse_record, scope) do
+    Repo.delete(anti_abuse_record)
+    |> log_anti_abuse_record_access(scope, :delete)
+  end
+
+  @doc """
+  Logs access to something related to anti-abuse records. Intended to take a piped argument
+  and pass through that argument while using it to populate the AuditLog.
+  """
+  def log_anti_abuse_record_access({:ok, %AntiAbuseRecord{} = record}, %Scope{} = scope, action) do
+    LoggingHelper.add_audit_log(scope, "Anti-abuse record access", %{
+      id: record.id,
+      action: action
+    })
+
+    {:ok, record}
+  end
+
+  def log_anti_abuse_record_access(%AntiAbuseRecord{} = record, %Scope{} = scope, action) do
+    LoggingHelper.add_audit_log(scope, "Anti-abuse record access", %{
+      id: record.id,
+      action: action
+    })
+
+    record
+  end
+
+  # If the changeset has an error in it we want to know they tried to use a changeset but it borked
+  def log_anti_abuse_record_access({:error, %Ecto.Changeset{} = chg}, %Scope{} = scope, action) do
+    LoggingHelper.add_audit_log(scope, "Anti-abuse record access", %{
+      id: Map.get(chg.data, :id),
+      action: action,
+      changeset_action: chg.action
+    })
+
+    {:error, chg}
+  end
+
+  def log_anti_abuse_record_access(nil, %Scope{} = scope, action) do
+    LoggingHelper.add_audit_log(scope, "Anti-abuse record access", %{id: nil, action: action})
+    nil
+  end
+
+  # Fallback, ideally we never see this but we'd rather log that something
+  # anti_abuse_record was happening than not log it at all
+  def log_anti_abuse_record_access(piped_value, %Scope{} = scope, action) do
+    LoggingHelper.add_audit_log(scope, "Anti-abuse record fallback", %{action: action})
+    piped_value
   end
 end
