@@ -146,7 +146,7 @@ defmodule TeiserverWeb.Account.SessionController do
 
     cond do
       code == nil ->
-        Logger.debug("SessionController.one_time_login No code matching #{value}")
+        Logger.debug("SessionController.one_time_login No matching code")
 
         if expired_code =
              Account.get_code(nil,
