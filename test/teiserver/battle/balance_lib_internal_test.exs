@@ -107,19 +107,30 @@ defmodule Teiserver.Battle.BalanceLibInternalTest do
     is_moderator = true
     result = BalanceLib.get_allowed_algorithms(is_moderator)
 
-    assert result == [
-             "default",
-             "auto",
-             "brute_force",
-             "force_party",
-             "loser_picks",
-             "respect_avoids",
-             "split_noobs"
-           ]
+    assert MapSet.new(result) ==
+             MapSet.new([
+               "default",
+               "auto",
+               "brute_force",
+               "force_party",
+               "loser_picks",
+               "respect_avoids",
+               "split_noobs",
+               "linear_solver"
+             ])
 
     is_moderator = false
     result = BalanceLib.get_allowed_algorithms(is_moderator)
-    assert result == ["default", "auto", "loser_picks", "respect_avoids", "split_noobs"]
+
+    assert MapSet.new(result) ==
+             MapSet.new([
+               "default",
+               "auto",
+               "loser_picks",
+               "respect_avoids",
+               "split_noobs",
+               "linear_solver"
+             ])
   end
 
   describe "get the deviation by comparing the best team against the worst team" do
