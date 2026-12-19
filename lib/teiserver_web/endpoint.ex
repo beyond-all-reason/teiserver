@@ -81,7 +81,7 @@ defmodule TeiserverWeb.Endpoint do
   plug(TeiserverWeb.Router)
 
   # These routes contain bearer credentials in the path, not just in params.
-  def request_log_level(%{path_info: [path | _]})
+  def request_log_level(%{path_info: [path | _rest]})
       when path in ["one_time_login", "password_reset"],
       do: false
 

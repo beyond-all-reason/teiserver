@@ -1,11 +1,15 @@
 defmodule Teiserver.Logging.SensitiveDataTest do
-  use ExUnit.Case, async: false
-
-  import ExUnit.CaptureLog
-  require Logger
-
+  alias Plug.Conn
+  alias Plug.Test
+  alias Teiserver.Logging.Filter
   alias Teiserver.Protocols.SpringIn
   alias Teiserver.SpringTcpServer
+  alias TeiserverWeb.Endpoint
+
+  use ExUnit.Case, async: false
+
+  require Logger
+  import ExUnit.CaptureLog
 
   setup do
     level = Logger.level()
@@ -69,15 +73,17 @@ defmodule Teiserver.Logging.SensitiveDataTest do
 
   test "credential-bearing paths are excluded from endpoint logging" do
     for path <- ["/one_time_login/secret", "/password_reset/secret"] do
-      assert TeiserverWeb.Endpoint.request_log_level(Plug.Test.conn(:get, path)) == false
+      conn = Test.conn(:get, path)
+      assert Endpoint.request_log_level(conn) == false
     end
 
-    assert TeiserverWeb.Endpoint.request_log_level(Plug.Test.conn(:get, "/")) == :info
+    conn = Test.conn(:get, "/")
+    assert Endpoint.request_log_level(conn) == :info
   end
 
   test "HTTP error logs discard the connection and exception arguments" do
     conn =
-      Plug.Test.conn(:get, "/") |> Plug.Conn.put_req_header("cookie", "session=cookie-secret")
+      Test.conn(:get, "/") |> Conn.put_req_header("cookie", "session=cookie-secret")
 
     stack = [{__MODULE__, :example, [conn], [file: ~c"test.exs", line: 1]}]
     error = %RuntimeError{message: "token-secret"}
@@ -87,7 +93,7 @@ defmodule Teiserver.Logging.SensitiveDataTest do
       meta: %{domain: [:bandit], conn: conn, crash_reason: {error, stack}}
     }
 
-    filtered = Teiserver.Logging.Filter.redact_http_error(event, [])
+    filtered = Filter.redact_http_error(event, [])
     output = inspect(filtered)
     refute output =~ "cookie-secret"
     refute output =~ "token-secret"
@@ -96,6 +102,8 @@ defmodule Teiserver.Logging.SensitiveDataTest do
 
     log =
       capture_log(fn ->
+        # Bandit's metadata is intentionally not part of the configured output metadata.
+        # credo:disable-for-next-line Credo.Check.Warning.MissedMetadataKeyInLoggerConfig
         Logger.error("cookie-secret token-secret",
           domain: [:bandit],
           conn: conn,
