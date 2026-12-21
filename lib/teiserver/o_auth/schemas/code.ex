@@ -7,11 +7,14 @@ defmodule Teiserver.OAuth.Code do
   alias Teiserver.OAuth
   alias Teiserver.OAuth.ApplicationLib
   alias Teiserver.OAuth.Libs.ScopeLib
+  alias Teiserver.OAuth.TokenHash
 
   use TeiserverWeb, :schema
 
   typed_schema "oauth_codes" do
     field :value, :string, redact: true
+    field :selector, :string, redact: true
+    field :hashed_verifier, :string, redact: true
     belongs_to :owner, User, primary_key: true
     belongs_to :application, OAuth.Application, primary_key: true
     field :scopes, {:array, :string}
@@ -50,6 +53,7 @@ defmodule Teiserver.OAuth.Code do
       :challenge,
       :challenge_method
     ])
+    |> TokenHash.put_hash()
     |> validate_required([
       :value,
       :owner_id,
