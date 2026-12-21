@@ -31,7 +31,7 @@ defmodule TeiserverWeb.OAuth.LinkController do
     with {:ok, steam_user} <- get_steam_user(conn.assigns.token),
          {:ok, bar_user} <- get_link_user(params),
          :ok <- linkable?(steam_user, bar_user),
-         {:ok, _linked_user} <- Account.link_accounts(steam_user, bar_user) do
+         {:ok, _linked_user} <- Account.link_accounts(steam_user, bar_user, remote_ip(conn)) do
       conn |> put_status(200) |> json(%{})
     else
       {:error, status, error, description} ->
@@ -98,6 +98,13 @@ defmodule TeiserverWeb.OAuth.LinkController do
 
       true ->
         :ok
+    end
+  end
+
+  defp remote_ip(conn) do
+    case :inet.ntoa(conn.remote_ip) do
+      addr when is_list(addr) -> to_string(addr)
+      {:error, :einval} -> nil
     end
   end
 end

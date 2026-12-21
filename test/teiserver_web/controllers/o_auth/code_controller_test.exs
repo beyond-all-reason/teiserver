@@ -686,6 +686,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
                  "client_secret_basic"
                ],
                "userinfo_endpoint" => "#{endpoint}/oauth/userinfo",
+               "tachyon_account_link_endpoint" => "#{endpoint}/oauth/link",
                "grant_types_supported" => [
                  "authorization_code",
                  "refresh_token",
