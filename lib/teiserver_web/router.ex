@@ -718,6 +718,7 @@ defmodule TeiserverWeb.Router do
     pipe_through(:api)
     post("/token", CodeController, :token)
     get("/userinfo", UserinfoController, :get)
+    post("/link", LinkController, :link)
   end
 
   scope "/", TeiserverWeb.OAuth do

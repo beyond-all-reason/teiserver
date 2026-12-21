@@ -4,6 +4,7 @@ defmodule Teiserver.Account do
   alias Phoenix.PubSub
   alias Teiserver.Account.Accolade
   alias Teiserver.Account.AccoladeLib
+  alias Teiserver.Account.AccountLinkLib
   alias Teiserver.Account.Auth
   alias Teiserver.Account.BadgeType
   alias Teiserver.Account.BadgeTypeLib
@@ -113,6 +114,11 @@ defmodule Teiserver.Account do
         ) ::
           {:ok, User.t()} | {:error, Ecto.Changeset.t() | :steam_error}
   defdelegate get_or_create_steam_user(attrs, ip), to: UserLib
+
+  # TODO placeholder
+  @spec link_accounts(steam_user :: User.t(), other_user :: User.t()) ::
+          {:ok, User.t()} | {:error, term()}
+  defdelegate link_accounts(steam_user, other_user), do: %{:ok, other_user}
 
   @spec script_create_user(map, pass_type :: :md5_password | :plain_password | :hash | nil) ::
           {:ok, User.t()} | {:error, Ecto.Changeset.t()}
