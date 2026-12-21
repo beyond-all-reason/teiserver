@@ -41,7 +41,7 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
 
     test "must have correct scopes", %{conn: conn, user: user} do
       %{token: token} = OAuthFixtures.setup_token(user, scopes: ["tachyon.lobby"])
-      conn |> auth_conn(token) |> post(create_user_path(), %{}) |> json_response(401)
+      conn |> auth_conn(token) |> post(create_user_path(), %{}) |> json_response(403)
     end
 
     test "can access with token", %{conn: conn, user: user} do
@@ -293,7 +293,7 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
       }
 
       resp = conn |> post(create_user_path(), user_data) |> json_response(401)
-      assert resp["error"] =~ "unauthorized_client"
+      assert resp["error"] == "invalid_token"
     end
 
     test "requires valid scopes", %{conn: conn} do
@@ -321,8 +321,8 @@ defmodule TeiserverWeb.API.Admin.UserControllerTest do
         "password" => "testpassword123"
       }
 
-      resp = conn |> post(create_user_path(), user_data) |> json_response(401)
-      assert resp["error"] =~ "unauthorized_client"
+      resp = conn |> post(create_user_path(), user_data) |> json_response(403)
+      assert resp["error"] == "insufficient_scope"
     end
   end
 

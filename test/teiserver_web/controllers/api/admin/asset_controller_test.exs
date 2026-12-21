@@ -27,7 +27,7 @@ defmodule TeiserverWeb.API.Admin.AssetControllerTest do
     end
 
     test "can access with token", %{conn: conn, token: token} do
-      conn |> auth_conn(token) |> post(update_map_path()) |> json_response(401)
+      conn |> auth_conn(token) |> post(update_map_path()) |> json_response(403)
     end
   end
 
