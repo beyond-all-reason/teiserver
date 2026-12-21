@@ -706,5 +706,19 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
                ]
              }
     end
+
+    test "publishes the Steam ticket identity when Steam is enabled", %{conn: conn} do
+      original = Application.get_env(:teiserver, Steam)
+      on_exit(fn -> Application.put_env(:teiserver, Steam, original) end)
+
+      Application.put_env(
+        :teiserver,
+        Steam,
+        Keyword.merge(original, api_key: "test-key", app_id: 480, identity: "teiserver")
+      )
+
+      resp = json_response(get(conn, ~p"/.well-known/oauth-authorization-server"), 200)
+      assert resp["tachyon_steam_ticket_identity"] == "teiserver"
+    end
   end
 end

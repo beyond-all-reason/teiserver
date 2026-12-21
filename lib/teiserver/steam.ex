@@ -18,11 +18,18 @@ defmodule Teiserver.Steam do
   end
 
   @doc """
+  Identity clients must pass when requesting a ticket with ISteamUser::GetAuthTicketForWebApi.
+  Tickets for any other identity are rejected.
+  """
+  @spec ticket_identity() :: String.t() | nil
+  def ticket_identity, do: Application.get_env(:teiserver, __MODULE__)[:identity]
+
+  @doc """
   https://partner.steamgames.com/doc/webapi/ISteamUserAuth#AuthenticateUserTicket
   """
   def authenticate_ticket(ticket) do
     params =
-      [key: api_key(), appid: app_id(), ticket: ticket, identity: identity()]
+      [key: api_key(), appid: app_id(), ticket: ticket, identity: ticket_identity()]
 
     with {:ok, body} <- get("/ISteamUserAuth/AuthenticateUserTicket/v1/", params) do
       handle_authenticate_response(body)
@@ -178,6 +185,4 @@ defmodule Teiserver.Steam do
   defp api_key, do: Application.get_env(:teiserver, __MODULE__)[:api_key]
 
   defp app_id, do: Application.get_env(:teiserver, __MODULE__)[:app_id]
-
-  defp identity, do: Application.get_env(:teiserver, __MODULE__)[:identity]
 end
