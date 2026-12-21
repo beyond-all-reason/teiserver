@@ -10,16 +10,20 @@ defmodule Teiserver.OAuth.Libs.ScopeLib do
   @spec allowed_scopes() :: [String.t()]
   def allowed_scopes do
     [
-      # this is for blobby/new lobby
+      # This is for blobby/new lobby
       "tachyon.lobby",
-      # some scopes for bar specific administration and testing
+      # Some scopes for bar specific administration and testing
       "admin.map",
       "admin.engine",
       "admin.user",
-      # OpenID connect standard scopes (https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims)
+      # OpenID connect standard scopes
+      # https://openid.net/specs/openid-connect-core-1_0.html#ScopeClaims
       "profile",
       "email",
-      # that one isn't truly standard but is widely used in practice
+      # Required to get a refresh token in the authorization code flow
+      # https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess
+      "offline_access",
+      # That one isn't truly standard but is widely used in practice
       "groups"
     ]
   end
@@ -46,8 +50,9 @@ defmodule Teiserver.OAuth.Libs.ScopeLib do
   end
 
   @spec scope_allowed?(scope :: String.t(), Account.User.t()) :: boolean()
-  def scope_allowed?(scope, _user) when scope in ["tachyon.lobby", "profile", "email", "groups"],
-    do: true
+  def scope_allowed?(scope, _user)
+      when scope in ["tachyon.lobby", "profile", "email", "offline_access", "groups"],
+      do: true
 
   def scope_allowed?("admin.map", user), do: Auth.admin?(user)
   def scope_allowed?("admin.engine", user), do: Auth.admin?(user)
@@ -66,6 +71,7 @@ defmodule Teiserver.OAuth.Libs.ScopeLib do
   def scope_description("admin.user"), do: "Create users programatically. for load testing"
   def scope_description("profile"), do: "Access your in-game username"
   def scope_description("email"), do: "Access your email address"
+  def scope_description("offline_access"), do: "Stay signed in"
   def scope_description("groups"), do: "Access your roles"
   def scope_description(_scope), do: nil
 end

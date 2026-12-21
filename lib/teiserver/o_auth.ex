@@ -259,8 +259,8 @@ defmodule Teiserver.OAuth do
   end
 
   @doc """
-  Given an authorization code, creates and return an authentication token
-  (and its associated refresh token).
+  Given an authorization code, creates and return an authentication token.
+  If the code grants the `offline_access` a refresh token is included.
   """
   @type exchange_arg ::
           {:verifier, String.t()} | {:redirect_uri, String.t() | {:client_secret, String.t()}}
@@ -283,7 +283,9 @@ defmodule Teiserver.OAuth do
           create_token(
             code.owner,
             %{id: code.application_id, scopes: code.scopes},
-            Keyword.put(opts, :scopes, code.scopes)
+            opts
+            |> Keyword.put(:scopes, code.scopes)
+            |> Keyword.put(:create_refresh, "offline_access" in code.scopes)
           )
 
         token

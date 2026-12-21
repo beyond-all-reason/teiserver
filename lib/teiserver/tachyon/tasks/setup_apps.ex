@@ -19,7 +19,7 @@ defmodule Teiserver.Tachyon.Tasks.SetupApps do
       name: "generic tachyon lobby",
       uid: "generic_lobby",
       owner_id: root.id,
-      scopes: ["tachyon.lobby"],
+      scopes: ["tachyon.lobby", "profile", "offline_access"],
       redirect_uris: [
         "http://localhost/oauth2callback"
       ],

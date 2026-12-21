@@ -102,6 +102,7 @@ defmodule TeiserverWeb.OAuth.CodeController do
     with :ok <- check_steam_exchange_params(params),
          {:ok, app} <- get_app_by_uid(client_id),
          {:ok, scopes} <- check_scopes(app, params),
+         {:ok, scopes} <- remove_offline_access(scopes),
          {:ok, steam_id} <- Steam.authenticate_ticket(params["subject_token"]),
          :ok <- Steam.check_app_ownership(steam_id),
          {:ok, user} <- Account.get_or_create_steam_user(steam_id, remote_ip(conn)),
@@ -138,21 +139,30 @@ defmodule TeiserverWeb.OAuth.CodeController do
         |> put_status(400)
         |> render(:error, error_description: "invalid Steam session ticket")
 
+      # Tachyon extension codes
+      # https://github.com/beyond-all-reason/tachyon/blob/master/docs/authorization.md#errors
       {:error, :publisher_banned} ->
-        conn |> put_status(400) |> render(:error, error_description: "Steam account banned")
+        conn
+        |> put_status(400)
+        |> render(:error,
+          error: "tachyon_steam_account_banned",
+          error_description: "Steam account banned"
+        )
 
       {:error, :not_owned} ->
         conn
         |> put_status(400)
-        |> render(:error, error_description: "Steam account does not own the game")
+        |> render(:error,
+          error: "tachyon_game_not_owned",
+          error_description: "Steam account does not own the game"
+        )
 
       {:error, :steam_error} ->
-        # Steam unreachable
         conn
         |> put_status(503)
         |> render(:error,
-          error: "temporarily_unavailable",
-          error_description: "please try again later"
+          error: "tachyon_steam_unavailable",
+          error_description: "cannot reach the Steam Web API, please try again later"
         )
 
       error ->
@@ -266,6 +276,7 @@ defmodule TeiserverWeb.OAuth.CodeController do
   defp get_token_from_credentials(conn, client_id, client_secret, scopes) do
     with {:ok, cred} <- OAuth.get_valid_credentials(client_id, client_secret),
          {:ok, scopes} <- check_scopes(cred.application, scopes),
+         {:ok, scopes} <- remove_offline_access(scopes),
          {:ok, token} <- OAuth.get_token_from_credentials(cred, scopes) do
       conn |> put_status(200) |> render(:token, token: token)
     else
@@ -308,6 +319,14 @@ defmodule TeiserverWeb.OAuth.CodeController do
           |> Enum.join(", ")
 
         {:error, :invalid_scope, "the following scopes aren't allowed: #{invalid_scopes}"}
+    end
+  end
+
+  # Only the authorization code flow issues refresh tokens so remove it when requested
+  defp remove_offline_access(scopes) do
+    case List.delete(scopes, "offline_access") do
+      [] -> {:error, :invalid_scope, "offline_access isn't supported by this grant type"}
+      scopes -> {:ok, scopes}
     end
   end
 
