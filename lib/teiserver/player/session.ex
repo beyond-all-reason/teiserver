@@ -1797,7 +1797,7 @@ defmodule Teiserver.Player.Session do
           nil
 
         %{event: :update_lobby, changes: changes} ->
-          %{counter: ev.counter, changes: merge_pending_changes(entry.changes, changes)}
+          %{counter: ev.counter, changes: Collections.merge_patches(entry.changes, changes)}
 
         # Client never saw this lobby
         %{event: :remove_lobby} when entry == nil ->
@@ -1816,14 +1816,6 @@ defmodule Teiserver.Player.Session do
         else: put_in(state.lobby_list_subscription.lobbies[ev.lobby_id], new_entry)
 
     {:noreply, state}
-  end
-
-  # The tags are sent as json merge patches, so pending tag patches must be combined
-  defp merge_pending_changes(pending, changes) do
-    Map.merge(pending, changes, fn
-      :tags, old, new -> Collections.merge_patches(old, new)
-      _key, _old, new -> new
-    end)
   end
 
   defp via_tuple(user_id) do
