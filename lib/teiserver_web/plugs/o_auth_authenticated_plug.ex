@@ -1,5 +1,7 @@
 defmodule TeiserverWeb.Plugs.OAuthAuthenticatedPlug do
-  @moduledoc false
+  @moduledoc """
+  Requires a valid OAuth access token in the `Authorization: Bearer` header.
+  """
   alias Teiserver.OAuth
 
   import Plug.Conn
@@ -13,49 +15,59 @@ defmodule TeiserverWeb.Plugs.OAuthAuthenticatedPlug do
 
     case has_all_scopes?(token, opts[:scopes]) do
       :ok -> conn
-      err -> unauthorized(conn, err)
+      err -> insufficient_scope(conn, opts[:scopes], err)
     end
   end
 
   def call(conn, opts) do
-    with {:ok, raw_token} <- get_token(conn),
-         {:ok, token} <- OAuth.get_valid_token(raw_token) do
-      if token.type == :access do
-        assign(conn, :token, token) |> call(opts)
-      else
+    case get_token(conn) do
+      {:ok, raw_token} ->
+        case OAuth.get_valid_token(raw_token) do
+          {:ok, %{type: :access} = token} ->
+            assign(conn, :token, token) |> call(opts)
+
+          {:ok, _refresh_token} ->
+            invalid_token(conn, "refresh token cannot be used as an access token")
+
+          {:error, reason} ->
+            invalid_token(conn, "invalid access token: #{inspect(reason)}")
+        end
+
+      :error ->
         conn
-        |> put_resp_header("content-type", "application/json")
-        |> resp(
-          :bad_request,
-          Jason.encode!(%{
-            error: "invalid_request",
-            error_description: "Cannot use refresh token to connect"
-          })
-        )
-        |> halt()
-      end
-    else
-      err -> unauthorized(conn, err)
+        |> put_resp_header("www-authenticate", "Bearer")
+        |> json_error(401, "invalid_token", "missing bearer token")
     end
   end
 
-  # Pretty sure there's a better way to return the response than hardcode
-  # a json response and manually encode, but for now it'll be enough
-  defp unauthorized(conn, err) do
+  defp invalid_token(conn, description) do
     conn
-    |> put_resp_header("www-authenticate", "Unauthorized")
-    |> put_resp_header("content-type", "application/json")
-    |> resp(
-      401,
-      Jason.encode!(%{error: "unauthorized_client", error_description: inspect(err)})
+    |> put_resp_header("www-authenticate", ~s(Bearer error="invalid_token"))
+    |> json_error(401, "invalid_token", description)
+  end
+
+  defp insufficient_scope(conn, scopes, description) do
+    scope = Enum.join(scopes, " ")
+
+    conn
+    |> put_resp_header(
+      "www-authenticate",
+      ~s(Bearer error="insufficient_scope", scope="#{scope}")
     )
+    |> json_error(403, "insufficient_scope", description)
+  end
+
+  defp json_error(conn, status, error, description) do
+    conn
+    |> put_resp_header("content-type", "application/json")
+    |> resp(status, Jason.encode!(%{error: error, error_description: description}))
     |> halt()
   end
 
   defp get_token(conn) do
     case get_req_header(conn, "authorization") do
       ["Bearer " <> raw_token] -> {:ok, raw_token}
-      _other -> {:error, "invalid bearer token"}
+      _other -> :error
     end
   end
 

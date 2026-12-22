@@ -1,5 +1,6 @@
 defmodule TeiserverWeb.OAuth.CodeView do
   alias Teiserver.OAuth
+  alias Teiserver.Steam
   alias TeiserverWeb.Endpoint
 
   use TeiserverWeb, :view
@@ -38,6 +39,7 @@ defmodule TeiserverWeb.OAuth.CodeView do
       token_endpoint: base <> ~p"/oauth/token",
       token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
       userinfo_endpoint: base <> ~p"/oauth/userinfo",
+      tachyon_account_link_endpoint: base <> ~p"/oauth/link",
       grant_types_supported: [
         "authorization_code",
         "refresh_token",
@@ -48,5 +50,14 @@ defmodule TeiserverWeb.OAuth.CodeView do
       response_types_supported: ["code", "token"],
       scopes_supported: OAuth.allowed_scopes()
     }
+    |> put_steam_metadata()
+  end
+
+  defp put_steam_metadata(metadata) do
+    identity = Steam.ticket_identity()
+
+    if Steam.enabled?(),
+      do: Map.put(metadata, :tachyon_steam_ticket_identity, identity),
+      else: metadata
   end
 end

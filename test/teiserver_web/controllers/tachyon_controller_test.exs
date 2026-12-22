@@ -26,7 +26,7 @@ defmodule TeiserverWeb.TachyonControllerTest do
     test "needs a token", %{conn: conn} do
       conn = get(conn, ~p"/tachyon")
       assert conn.status == 401
-      assert get_resp_header(conn, "www-authenticate") == ["Unauthorized"]
+      assert get_resp_header(conn, "www-authenticate") == ["Bearer"]
     end
 
     test "needs a valid token", %{conn: conn} do
@@ -36,7 +36,8 @@ defmodule TeiserverWeb.TachyonControllerTest do
         |> get(~p"/tachyon")
 
       assert conn.status == 401
-      assert get_resp_header(conn, "www-authenticate") == ["Unauthorized"]
+      assert get_resp_header(conn, "www-authenticate") == [~s(Bearer error="invalid_token")]
+      assert %{"error" => "invalid_token"} = Jason.decode!(conn.resp_body)
     end
 
     test "cannot use refresh token to connect", %{conn: conn, user: user} do
@@ -53,7 +54,8 @@ defmodule TeiserverWeb.TachyonControllerTest do
         |> put_req_header("sec-websocket-protocol", "v0.tachyon")
         |> get(~p"/tachyon")
 
-      assert conn.status == 400
+      assert conn.status == 401
+      assert get_resp_header(conn, "www-authenticate") == [~s(Bearer error="invalid_token")]
     end
 
     test "must provide a tachyon version", %{conn: conn, user: user} do
@@ -127,8 +129,13 @@ defmodule TeiserverWeb.TachyonControllerTest do
         valid_tachyon_conn(conn, token)
         |> get(~p"/tachyon")
 
-      assert %{"error_description" => msg} = json_response(conn, 401)
+      assert %{"error" => "insufficient_scope", "error_description" => msg} =
+               json_response(conn, 403)
+
       assert msg =~ "missing the following scope"
+
+      assert get_resp_header(conn, "www-authenticate") ==
+               [~s(Bearer error="insufficient_scope", scope="tachyon.lobby")]
     end
 
     test "can upgrade to websocket", %{user: user} do

@@ -62,6 +62,7 @@ defmodule Teiserver.Admin.DeleteUserTask do
       "DELETE FROM teiserver_game_rating_logs WHERE user_id = ANY($1)",
 
       # Moderation
+      "DELETE FROM moderation_responses WHERE user_id = ANY($1)",
       "DELETE FROM moderation_reports WHERE reporter_id = ANY($1) OR target_id = ANY($1)",
       "DELETE FROM moderation_actions WHERE target_id = ANY($1)",
       "DELETE FROM moderation_bans WHERE source_id = ANY($1)",
@@ -71,8 +72,9 @@ defmodule Teiserver.Admin.DeleteUserTask do
       "DELETE FROM user_notes WHERE user_id = ANY($1)",
       "UPDATE user_notes SET creator_id = #{system_user_id} WHERE creator_id = ANY($1)",
 
-      # User prefs
-      "DELETE FROM microblog_user_preferences WHERE user_id = ANY($1)"
+      # Microblog
+      "DELETE FROM microblog_user_preferences WHERE user_id = ANY($1)",
+      "DELETE FROM microblog_poll_responses WHERE user_id = ANY($1)"
     ]
     |> Enum.each(fn query ->
       SQL.query!(Repo, query, [id_list])

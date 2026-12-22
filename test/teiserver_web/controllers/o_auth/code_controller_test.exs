@@ -36,7 +36,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
         name: "testing app",
         uid: "test_app_uid",
         owner_id: context[:user].id,
-        scopes: ["tachyon.lobby"],
+        scopes: ["tachyon.lobby", "offline_access"],
         redirect_uris: ["http://127.0.0.1:6789/oauth/callback"]
       })
 
@@ -117,6 +117,21 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
              } = json_response(resp2, 400)
 
       assert description =~ "no authorization code"
+    end
+
+    test "no refresh token without offline_access", %{conn: conn} = setup_data do
+      attrs =
+        setup_data.user
+        |> OAuthFixtures.code_attrs(setup_data.app)
+        |> Map.put(:scopes, ["tachyon.lobby"])
+
+      code = OAuthFixtures.create_code(attrs)
+      data = get_valid_data(%{setup_data | code: code, code_attrs: attrs})
+
+      json_resp = post(conn, ~p"/oauth/token", data) |> json_response(200)
+
+      assert is_binary(json_resp["access_token"]), "has access_token"
+      refute Map.has_key?(json_resp, "refresh_token"), "no refresh token"
     end
 
     test "can use basic auth to exchange", %{conn: conn} = setup_data do
@@ -257,7 +272,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
           name: "Steam client",
           uid: "steam_test_app",
           owner_id: owner.id,
-          scopes: ["tachyon.lobby"]
+          scopes: ["tachyon.lobby", "offline_access"]
         })
 
       {:ok, app: app, steam_id: :rand.uniform(100_000_000)}
@@ -304,6 +319,21 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
       end
     end
 
+    test "doesn't grant offline_access", ctx do
+      with_mock Steam, [:passthrough], steam_mock(ctx.steam_id) do
+        data = exchange_data(ctx.app, %{scope: "tachyon.lobby offline_access"})
+        json_resp = post(ctx.conn, ~p"/oauth/token", data) |> json_response(200)
+
+        assert json_resp["scope"] == "tachyon.lobby"
+        refute Map.has_key?(json_resp, "refresh_token"), "no refresh token"
+
+        data = exchange_data(ctx.app, %{scope: "offline_access"})
+
+        assert %{"error" => "invalid_scope"} =
+                 post(ctx.conn, ~p"/oauth/token", data) |> json_response(400)
+      end
+    end
+
     test "Steam users can share a name", ctx do
       GeneralTestLib.make_user(%{"name" => "ExistingName"})
 
@@ -322,7 +352,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
 
       with_mock Steam, [:passthrough], mock do
         assert %{
-                 "error" => "invalid_request",
+                 "error" => "tachyon_game_not_owned",
                  "error_description" => "Steam account does not own the game"
                } = post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(400)
       end
@@ -338,7 +368,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
 
       with_mock Steam, [:passthrough], mock do
         assert %{
-                 "error" => "invalid_request",
+                 "error" => "tachyon_steam_account_banned",
                  "error_description" => "Steam account banned"
                } = post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(400)
       end
@@ -351,7 +381,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
         steam_mock(ctx.steam_id, authenticate_ticket: fn _ticket -> {:error, :steam_error} end)
 
       with_mock Steam, [:passthrough], mock do
-        assert %{"error" => "temporarily_unavailable"} =
+        assert %{"error" => "tachyon_steam_unavailable"} =
                  post(ctx.conn, ~p"/oauth/token", exchange_data(ctx.app)) |> json_response(503)
       end
     end
@@ -444,6 +474,23 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
       assert is_integer(json_resp["expires_in"]), "has expires_in"
       refute Map.has_key?(json_resp, "refresh_token"), "no refresh token"
       assert json_resp["token_type"] == "Bearer", "bearer token type"
+    end
+
+    test "doesn't grant offline_access", %{
+      conn: conn,
+      credential: credential,
+      credential_secret: secret
+    } do
+      data = %{
+        grant_type: "client_credentials",
+        client_id: credential.client_id,
+        client_secret: secret
+      }
+
+      json_resp = post(conn, ~p"/oauth/token", data) |> json_response(200)
+
+      {:ok, token} = OAuth.get_valid_token(json_resp["access_token"])
+      assert token.scopes == ["tachyon.lobby"]
     end
 
     test "must provide correct secret", %{conn: conn, credential: credential} do
@@ -639,6 +686,7 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
                  "client_secret_basic"
                ],
                "userinfo_endpoint" => "#{endpoint}/oauth/userinfo",
+               "tachyon_account_link_endpoint" => "#{endpoint}/oauth/link",
                "grant_types_supported" => [
                  "authorization_code",
                  "refresh_token",
@@ -654,9 +702,24 @@ defmodule TeiserverWeb.OAuth.CodeControllerTest do
                  "admin.user",
                  "profile",
                  "email",
+                 "offline_access",
                  "groups"
                ]
              }
+    end
+
+    test "publishes the Steam ticket identity when Steam is enabled", %{conn: conn} do
+      original = Application.get_env(:teiserver, Steam)
+      on_exit(fn -> Application.put_env(:teiserver, Steam, original) end)
+
+      Application.put_env(
+        :teiserver,
+        Steam,
+        Keyword.merge(original, api_key: "test-key", app_id: 480, identity: "teiserver")
+      )
+
+      resp = json_response(get(conn, ~p"/.well-known/oauth-authorization-server"), 200)
+      assert resp["tachyon_steam_ticket_identity"] == "teiserver"
     end
   end
 end

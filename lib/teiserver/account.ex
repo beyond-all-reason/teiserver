@@ -16,6 +16,7 @@ defmodule Teiserver.Account do
   alias Teiserver.Account.FriendRequest
   alias Teiserver.Account.FriendRequestLib
   alias Teiserver.Account.FriendRequestQueries
+  alias Teiserver.Account.LinkLib
   alias Teiserver.Account.LoginThrottleServer
   alias Teiserver.Account.PartyLib
   alias Teiserver.Account.Rating
@@ -113,6 +114,10 @@ defmodule Teiserver.Account do
         ) ::
           {:ok, User.t()} | {:error, Ecto.Changeset.t() | :steam_error}
   defdelegate get_or_create_steam_user(attrs, ip), to: UserLib
+
+  @spec link_accounts(steam_user :: User.t(), other_user :: User.t(), ip :: String.t() | nil) ::
+          {:ok, User.t()} | {:error, term()}
+  defdelegate link_accounts(steam_user, other_user, ip), to: LinkLib
 
   @spec script_create_user(map, pass_type :: :md5_password | :plain_password | :hash | nil) ::
           {:ok, User.t()} | {:error, Ecto.Changeset.t()}
