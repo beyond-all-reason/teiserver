@@ -390,9 +390,11 @@ defmodule Teiserver.Account.RelationshipLib do
     end
   end
 
-  # Given a list of players in lobby, gets all relevant avoids
-  # Use limit to only pull a maximum number from the database (prefer oldest)
-  # Use player_limit to only pull a maximum number per player (prefer oldest)
+  # Given a list of players in lobby, gets all relevant avoids.
+  # `limit` caps how many rows are returned.
+  # `player_limit` caps how many of each player's oldest avoids are eligible.
+  # Selection is round-robin: every player's oldest avoid is taken before any
+  # player contributes a second, and so on. Within a round, older avoids win.
   def get_lobby_avoids(player_ids, limit, player_limit) do
     query = """
     select from_user_id, to_user_id from (
@@ -405,7 +407,7 @@ defmodule Teiserver.Account.RelationshipLib do
     ) as ar
     where
       rn <= $4
-      order by inserted_at asc
+      order by rn asc, inserted_at asc
     limit $3
     """
 
@@ -427,7 +429,7 @@ defmodule Teiserver.Account.RelationshipLib do
     ) as ar
     where
       rn <= $4
-    order by inserted_at asc
+    order by rn asc, inserted_at asc
     limit $3
     """
 
