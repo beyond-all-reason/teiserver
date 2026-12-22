@@ -6,8 +6,7 @@ defmodule Teiserver.Battle.Balance.RespectAvoids do
   them evenly across teams (like split_noobs).
 
   Parties will have significantly higher importance than avoids. To limit the amount of computation, the amount of
-  avoids is limited for higher player counts. That cap is filled round-robin: each player's oldest avoid is
-  taken before any player contributes a second avoid.
+  avoids is limited for higher player counts.
   """
 
   alias Teiserver.Account.RelationshipLib
@@ -247,9 +246,9 @@ defmodule Teiserver.Battle.Balance.RespectAvoids do
   # For lower player counts, we have no limit
   def get_max_avoids(player_count, players_in_parties_count) do
     if player_count >= 14 do
-      # For 7v7 and above, if there are no parties, we pull at most 7 avoids from the database.
-      # For every two players in parties, we reduce the number of avoids by 1 to a minimum of 1.
-      # This is for performance reasons as processing parties and avoids takes time.
+      # For 7v7 and above, if there are no parties, we pull at most 7 avoids from the database
+      # For every two players in parties, we reduce the number of avoids by 1 to a minimum of 1
+      # This is for performance reasons as processing parties and avoids takes time
       max(1, ((14 - players_in_parties_count) / 2) |> trunc())
     end
   end
