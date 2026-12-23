@@ -120,7 +120,7 @@ defmodule Teiserver.Protocols.SpringIn do
       case tuple do
         {command, data, msg_id} ->
           if command not in @unauthenticated_commands and state.userid == nil do
-            Logger.info("Unauthenticated command '#{command} #{data}' from #{state.ip}")
+            Logger.info("Unauthenticated command from #{state.ip}")
 
             reply(:denied, "Unauthenticated", msg_id, state)
 
@@ -1449,13 +1449,10 @@ defmodule Teiserver.Protocols.SpringIn do
   end
 
   @spec _no_match(map(), String.t(), String.t() | nil, String.t()) :: map()
-  def _no_match(state, cmd, msg_id, data) do
-    data =
-      data
-      |> String.replace("\t", "\\t")
-
-    msg =
-      "No incomming match for #{cmd} with data '#{Kernel.inspect(data)}'. Userid #{state.userid}"
+  def _no_match(state, _cmd, msg_id, _data) do
+    # The payload can contain passwords, verification codes or other secrets.
+    # Unknown command names are also supplied by the client, so omit them too.
+    msg = "No incoming command match. Userid #{state.userid}"
 
     Logger.info(msg)
     reply(:servermsg, msg, msg_id, state)
