@@ -650,7 +650,7 @@ defmodule Teiserver.Protocols.SpringOut do
         reply(:client_battlestatus, client, nil, state)
       end)
 
-      Battle.get_bots(lobby_id)
+      (Battle.get_bots(lobby_id) || [])
       |> Enum.each(fn {_botname, bot} ->
         reply(:add_bot_to_battle, {lobby.id, bot}, nil, state)
       end)
