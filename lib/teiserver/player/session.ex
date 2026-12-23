@@ -11,6 +11,7 @@ defmodule Teiserver.Player.Session do
   alias Teiserver.Account
   alias Teiserver.Account.User
   alias Teiserver.Helpers.BoundedQueue, as: BQ
+  alias Teiserver.Helpers.Collections
   alias Teiserver.Helpers.MonitorCollection, as: MC
   alias Teiserver.Matchmaking
   alias Teiserver.Matchmaking.QueueServer
@@ -1784,26 +1785,35 @@ defmodule Teiserver.Player.Session do
   end
 
   def do_handle_lobby_list_event(ev, %PT.Data{} = state) do
-    state =
+    entry = state.lobby_list_subscription.lobbies[ev.lobby_id]
+
+    new_entry =
       case ev do
         %{event: :add_lobby, overview: %LT.ListOverview{} = overview} ->
-          initial = %{counter: ev.counter, changes: Map.from_struct(overview)}
-          put_in(state.lobby_list_subscription.lobbies[ev.lobby_id], initial)
+          %{counter: ev.counter, changes: Map.from_struct(overview)}
+
+        # Unknown or already removed lobby
+        %{event: :update_lobby} when entry == nil or entry.changes == nil ->
+          nil
 
         %{event: :update_lobby, changes: changes} ->
-          update_in(state.lobby_list_subscription.lobbies[ev.lobby_id], fn data ->
-            %{counter: ev.counter, changes: Map.merge(data.changes, changes)}
-          end)
+          %{counter: ev.counter, changes: Collections.merge_patches(entry.changes, changes)}
 
-        %{event: :remove_lobby, lobby_id: lobby_id} ->
-          put_in(state.lobby_list_subscription.lobbies[lobby_id], %{
-            counter: -1,
-            changes: nil
-          })
+        # Client never saw this lobby
+        %{event: :remove_lobby} when entry == nil ->
+          nil
+
+        %{event: :remove_lobby} ->
+          %{counter: -1, changes: nil}
 
         _unknown ->
           raise "Unknow lobby_list event: #{inspect(ev.event)} -- #{inspect(ev)}"
       end
+
+    state =
+      if new_entry == nil,
+        do: state,
+        else: put_in(state.lobby_list_subscription.lobbies[ev.lobby_id], new_entry)
 
     {:noreply, state}
   end
