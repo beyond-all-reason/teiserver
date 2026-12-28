@@ -63,7 +63,7 @@ config :tailwind,
   ]
 
 config :dart_sass,
-  version: "1.61.0",
+  version: "1.97.3",
   light: [
     args: ~w(scss/light.scss ../priv/static/assets/light_bs.css),
     cd: Path.expand("../assets", __DIR__)
