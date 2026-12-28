@@ -128,6 +128,9 @@ defmodule Teiserver.MixProject do
       # Teiserver libs
       {:openskill,
        git: "https://github.com/beyond-all-reason/openskill.ex.git", branch: "master"},
+      {:autobalance, "0.1.5"},
+      # transitive dependency from both autobalance and mdex, but with different version requirements :(
+      {:rustler_precompiled, "~> 0.10.0", override: true},
       {:statistics, "~> 0.6.2"},
       {:csv, "~> 2.4"},
       {:mdex, "~> 0.14.2"},

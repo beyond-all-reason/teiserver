@@ -54,7 +54,8 @@ defmodule Teiserver.Battle.BalanceLib do
       "brute_force" => Teiserver.Battle.Balance.BruteForce,
       "split_noobs" => Teiserver.Battle.Balance.SplitNoobs,
       "auto" => Teiserver.Battle.Balance.AutoBalance,
-      "respect_avoids" => Teiserver.Battle.Balance.RespectAvoids
+      "respect_avoids" => Teiserver.Battle.Balance.RespectAvoids,
+      "linear_solver" => Autobalance
     }
   end
 
