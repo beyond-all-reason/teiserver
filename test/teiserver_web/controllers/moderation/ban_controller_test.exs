@@ -97,5 +97,40 @@ defmodule TeiserverWeb.Moderation.BanControllerTest do
       ban = Moderation.get_ban!(ban.id)
       assert ban.enabled == true
     end
+
+    test "strips CRLF line endings and whitespace from extra_values", %{conn: conn} do
+      ban = ModerationTestLib.ban_fixture()
+
+      conn =
+        put(conn, ~p"/moderation/ban/#{ban.id}",
+          ban: %{
+            "reason" => ban.reason,
+            "key_values" => ["false", "key1"],
+            "extra_values" => "manual_key_1\r\n  manual_key_2  \r\n\r\nmanual_key_3\n"
+          }
+        )
+
+      assert redirected_to(conn) == ~p"/moderation/ban/#{ban.id}"
+
+      updated_ban = Moderation.get_ban!(ban.id)
+      assert updated_ban.key_values == ["key1", "manual_key_1", "manual_key_2", "manual_key_3"]
+    end
+
+    test "saves extra_values when no checkbox key_values are submitted", %{conn: conn} do
+      ban = ModerationTestLib.ban_fixture()
+
+      conn =
+        put(conn, ~p"/moderation/ban/#{ban.id}",
+          ban: %{
+            "reason" => ban.reason,
+            "extra_values" => "only_manual_key\r\n"
+          }
+        )
+
+      assert redirected_to(conn) == ~p"/moderation/ban/#{ban.id}"
+
+      updated_ban = Moderation.get_ban!(ban.id)
+      assert updated_ban.key_values == ["only_manual_key"]
+    end
   end
 end

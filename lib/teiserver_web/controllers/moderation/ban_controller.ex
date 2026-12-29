@@ -296,15 +296,14 @@ defmodule TeiserverWeb.Moderation.BanController do
     ban = Moderation.get_ban!(id)
 
     key_values =
-      ban_params["key_values"]
+      (ban_params["key_values"] || [])
       |> Enum.reject(fn r -> r == "false" end)
 
     extra_values =
-      ban_params["extra_values"]
-      |> String.split("\n")
-      |> Enum.reject(fn v ->
-        v == "" or v == nil
-      end)
+      (ban_params["extra_values"] || "")
+      |> String.split(["\r\n", "\r", "\n"])
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
 
     ban_params =
       Map.merge(ban_params, %{
