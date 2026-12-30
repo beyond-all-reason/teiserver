@@ -14,9 +14,9 @@ defmodule TeiserverWeb.Account.SessionController do
 
   use TeiserverWeb, :controller
 
-  import TeiserverWeb.UserAuthentication, only: [redirect_if_user_is_authenticated: 2]
-
   require Logger
+
+  import TeiserverWeb.UserAuthentication, only: [redirect_if_user_is_authenticated: 2]
 
   plug :redirect_if_user_is_authenticated when action in [:otp, :verify_totp]
 
