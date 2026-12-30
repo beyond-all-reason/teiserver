@@ -14,7 +14,11 @@ defmodule TeiserverWeb.Account.SessionController do
 
   use TeiserverWeb, :controller
 
+  import TeiserverWeb.UserAuthentication, only: [redirect_if_user_is_authenticated: 2]
+
   require Logger
+
+  plug :redirect_if_user_is_authenticated when action in [:otp, :verify_totp]
 
   @spec create(Conn.t(), map()) :: Conn.t()
   def create(conn, %{"user" => %{"email" => email, "password" => password}}) do
@@ -60,7 +64,7 @@ defmodule TeiserverWeb.Account.SessionController do
 
     case Account.validate_totp(user, otp) do
       :ok ->
-        delete_session(conn, :pending_mfa_user_id)
+        conn = delete_session(conn, :pending_mfa_user_id)
         login_reply({:ok, user}, conn)
 
       {:error, reason} ->
