@@ -72,9 +72,10 @@ defmodule TeiserverWeb.ModerationLive.ReportUser.Index do
         |> assign(result: :success, stage: :completed)
         |> noreply()
 
-      v ->
-        raise v
-        {:noreply, socket}
+      {:error, _changeset} ->
+        socket
+        |> put_flash(:error, "Could not submit your report. Check your selections and try again.")
+        |> noreply()
     end
   end
 
@@ -115,6 +116,8 @@ defmodule TeiserverWeb.ModerationLive.ReportUser.Index do
   end
 
   def handle_event("select-type", %{"type" => type}, socket) do
+    type = if List.keymember?(socket.assigns.types, type, 1), do: type
+
     socket
     |> assign(type: type, sub_type: nil)
     |> noreply()

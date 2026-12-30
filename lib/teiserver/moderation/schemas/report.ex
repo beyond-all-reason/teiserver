@@ -1,5 +1,6 @@
 defmodule Teiserver.Moderation.Report do
   @moduledoc false
+  alias Teiserver.Moderation.ReportLib
   use TeiserverWeb, :schema
 
   @type id :: pos_integer()
@@ -34,6 +35,7 @@ defmodule Teiserver.Moderation.Report do
       params,
       ~w(reporter_id target_id type sub_type extra_text match_id discord_message_id relationship result_id closed)a
     )
+    |> validate_inclusion(:type, Enum.map(ReportLib.types(), &elem(&1, 1)))
     |> validate_required(~w(reporter_id target_id type sub_type closed)a)
   end
 

@@ -175,23 +175,23 @@ defmodule Teiserver.Bridge.DiscordBridgeBot do
       end
   end
 
-  def get_channel_for_report_type(type) do
-    name =
-      case type do
-        "actions" ->
-          "Overwatch reports"
+  def get_channel_for_report_type("actions"), do: channel_id("Overwatch reports")
+  def get_channel_for_report_type("chat"), do: channel_id("Moderation reports")
+  def get_channel_for_report_type(_type), do: nil
 
-        "chat" ->
-          "Moderation reports"
-
-        _other ->
-          Logger.error("Unknown report type #{type}")
-          raise "Unknown report type #{type}"
-      end
-
+  defp channel_id(name) do
     case Communication.get_discord_channel(name) do
       nil -> nil
       channel -> channel.channel_id
+    end
+  end
+
+  @spec report_link(Moderation.Report.t()) :: String.t() | nil
+  def report_link(report) do
+    with message_id when not is_nil(message_id) <- report.discord_message_id,
+         channel when not is_nil(channel) <- get_channel_for_report_type(report.type),
+         guild when not is_nil(guild) <- Communication.get_guild_id() do
+      "https://discord.com/channels/#{guild}/#{channel}/#{message_id}"
     end
   end
 

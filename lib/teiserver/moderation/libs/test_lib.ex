@@ -9,7 +9,7 @@ defmodule Teiserver.Moderation.ModerationTestLib do
       %{
         reporter_id: GeneralTestLib.make_user().id,
         target_id: GeneralTestLib.make_user().id,
-        type: "type",
+        type: "chat",
         sub_type: "sub_type",
         extra_text: "extra text",
         match_id: nil,

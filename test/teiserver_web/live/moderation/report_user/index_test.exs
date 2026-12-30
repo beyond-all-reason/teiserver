@@ -32,6 +32,18 @@ defmodule TeiserverWeb.Moderation.ReportUser.IndexLiveTest do
   describe "Index" do
     setup [:auth_setup]
 
+    test "rejects an unknown type and keeps the form usable", %{conn: conn} do
+      user = TeiserverTestLib.new_user()
+      {:ok, view, _html} = live(conn, ~p"/moderation/report_user/#{user.id}")
+
+      render_click(view, "select-type", %{"type" => "Manual"})
+      render_click(view, "select-sub_type", %{"sub_type" => "other"})
+      assert render_click(view, "submit-extra-text") =~ "Could not submit your report."
+
+      assert Moderation.list_reports(search: [target_id: user.id]) == []
+      assert view |> element("#type-chat") |> render_click() =~ "Type of chat"
+    end
+
     test "anon index", %{conn: conn, user: conn_user} do
       user = TeiserverTestLib.new_user()
 

@@ -14,12 +14,12 @@ defmodule Teiserver.ModerationTest do
 
   describe "reports" do
     @valid_attrs %{
-      "type" => "some type",
+      "type" => "chat",
       "sub_type" => "sub some type",
       "extra_text" => "some extra text"
     }
     @update_attrs %{
-      "type" => "some updated type",
+      "type" => "actions",
       "sub_type" => "some updated sub_type",
       "extra_text" => "some updated extra text"
     }
@@ -44,7 +44,17 @@ defmodule Teiserver.ModerationTest do
                })
                |> Moderation.create_report()
 
-      assert report.type == "some type"
+      assert report.type == "chat"
+    end
+
+    test "rejects unknown report types on creation and update" do
+      report = ModerationTestLib.report_fixture()
+      attrs = Map.take(report, [:reporter_id, :target_id, :sub_type])
+
+      assert {:error, changeset} = Moderation.create_report(Map.put(attrs, :type, "Manual"))
+      assert errors_on(changeset).type == ["is invalid"]
+      assert {:error, changeset} = Moderation.update_report(report, %{type: "unknown"})
+      assert errors_on(changeset).type == ["is invalid"]
     end
 
     test "create_report/1 with invalid data returns error changeset" do
@@ -54,7 +64,7 @@ defmodule Teiserver.ModerationTest do
     test "update_report/2 with valid data updates the report" do
       report = ModerationTestLib.report_fixture()
       assert {:ok, %Report{} = report} = Moderation.update_report(report, @update_attrs)
-      assert report.type == "some updated type"
+      assert report.type == "actions"
     end
 
     test "update_report/2 with invalid data returns error changeset" do
