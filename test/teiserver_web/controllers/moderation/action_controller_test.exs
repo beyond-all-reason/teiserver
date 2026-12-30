@@ -1,9 +1,11 @@
 defmodule TeiserverWeb.Moderation.ActionControllerTest do
   @moduledoc false
 
+  alias Ecto.Changeset
   alias Teiserver.Helpers.GeneralTestLib
   alias Teiserver.Moderation
   alias Teiserver.Moderation.ModerationTestLib
+  alias Teiserver.Repo
   alias Teiserver.TeiserverTestLib
 
   use TeiserverWeb.ConnCase
@@ -106,11 +108,11 @@ defmodule TeiserverWeb.Moderation.ActionControllerTest do
 
       # Simulate a report stored before type validation.
       ModerationTestLib.report_fixture(attrs)
-      |> Ecto.Changeset.change(type: "Manual", discord_message_id: 123)
-      |> Teiserver.Repo.update!()
+      |> Changeset.change(type: "Manual", discord_message_id: 123)
+      |> Repo.update!()
 
       ModerationTestLib.report_fixture(%{attrs | discord_message_id: nil})
-      ModerationTestLib.report_fixture(Map.put(attrs, :type, "actions"))
+      attrs |> Map.put(:type, "actions") |> ModerationTestLib.report_fixture()
       ModerationTestLib.report_fixture(attrs)
 
       channels = %{"Moderation reports" => %{channel_id: 42}}
@@ -120,7 +122,7 @@ defmodule TeiserverWeb.Moderation.ActionControllerTest do
           get_discord_channel: &Map.get(channels, &1),
           get_guild_id: fn -> guild end do
           html = conn |> get(~p"/moderation/action/#{action.id}") |> html_response(200)
-          links = Floki.attribute(Floki.parse_document!(html), "#details_tab a", "href")
+          links = html |> Floki.parse_document!() |> Floki.attribute("#details_tab a", "href")
           assert links == expected
         end
       end

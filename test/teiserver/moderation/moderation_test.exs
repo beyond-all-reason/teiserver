@@ -49,9 +49,13 @@ defmodule Teiserver.ModerationTest do
 
     test "rejects unknown report types on creation and update" do
       report = ModerationTestLib.report_fixture()
-      attrs = Map.take(report, [:reporter_id, :target_id, :sub_type])
 
-      assert {:error, changeset} = Moderation.create_report(Map.put(attrs, :type, "Manual"))
+      attrs =
+        report
+        |> Map.take([:reporter_id, :target_id, :sub_type])
+        |> Map.put(:type, "Manual")
+
+      assert {:error, changeset} = Moderation.create_report(attrs)
       assert errors_on(changeset).type == ["is invalid"]
       assert {:error, changeset} = Moderation.update_report(report, %{type: "unknown"})
       assert errors_on(changeset).type == ["is invalid"]

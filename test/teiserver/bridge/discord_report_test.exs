@@ -1,12 +1,14 @@
 defmodule Teiserver.Bridge.DiscordReportTest do
+  alias Teiserver.Bridge.Commands.FindreportsCommand
+  alias Teiserver.Bridge.Commands.PostCommand
+  alias Teiserver.Bridge.DiscordBridgeBot
+  alias Teiserver.Communication
+  alias Teiserver.Communication.DiscordChannelLib
+
   use Teiserver.DataCase, async: false
 
   import Mock
   import Teiserver.Moderation.ModerationTestLib
-
-  alias Teiserver.Bridge.Commands.{FindreportsCommand, PostCommand}
-  alias Teiserver.Bridge.DiscordBridgeBot
-  alias Teiserver.Communication
 
   test "findreports and post keep valid links and omit legacy report links" do
     action = action_fixture(%{discord_message_id: 987, notes: "Moderator note"})
@@ -27,7 +29,7 @@ defmodule Teiserver.Bridge.DiscordReportTest do
     with_mock Communication,
       get_discord_channel: &Map.get(channels, &1),
       get_guild_id: fn -> 7 end,
-      new_interaction_response: &Communication.DiscordChannelLib.new_interaction_response/1 do
+      new_interaction_response: &DiscordChannelLib.new_interaction_response/1 do
       mixed = FindreportsCommand.execute(nil, %{"id" => "987"}).data.content
       assert mixed =~ "Moderator note"
       refute mixed =~ "/333"
@@ -63,7 +65,7 @@ defmodule Teiserver.Bridge.DiscordReportTest do
 
   defp preview(report) do
     input = %{data: %{options: [%{name: "report", options: [%{value: report.id}]}]}}
-    %{data: %{flags: 64, content: text, components: [_]}} = PostCommand.execute(input, %{})
+    %{data: %{flags: 64, content: text, components: [_row]}} = PostCommand.execute(input, %{})
     text
   end
 end
