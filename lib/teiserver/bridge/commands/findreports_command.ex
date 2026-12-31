@@ -69,22 +69,9 @@ defmodule Teiserver.Bridge.Commands.FindreportsCommand do
   defp handle_report_id(id_str) do
     with {report_id, ""} <- Integer.parse(id_str),
          report when not is_nil(report) <- Moderation.get_report(report_id) do
-      channel = DiscordBridgeBot.get_channel_for_report_type(report.type)
-
-      content =
-        if report.discord_message_id == nil or channel == nil do
-          []
-        else
-          [
-            "**Report Link:**",
-            "- https://discord.com/channels/#{Communication.get_guild_id()}/#{channel}/#{report.discord_message_id}"
-          ]
-        end
-
-      if content == [] do
-        "No Report Link available"
-      else
-        Enum.join(content, "\n")
+      case DiscordBridgeBot.report_link(report) do
+        nil -> "No Report Link available"
+        link -> "**Report Link:**\n- #{link}"
       end
     else
       :error -> "Please provide a valid report id"
@@ -103,12 +90,7 @@ defmodule Teiserver.Bridge.Commands.FindreportsCommand do
         )
 
       report_links =
-        reports
-        |> Enum.map(fn report ->
-          channel = DiscordBridgeBot.get_channel_for_report_type(report.type)
-
-          "- https://discord.com/channels/#{Communication.get_guild_id()}/#{channel}/#{report.discord_message_id}"
-        end)
+        for report <- reports, link = DiscordBridgeBot.report_link(report), do: "- #{link}"
 
       # Grab notes
       notes = if action.notes != nil, do: ["**Notes:**", action.notes], else: []

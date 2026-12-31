@@ -113,7 +113,7 @@ defmodule TeiserverWeb.Moderation.ActionController do
         order_by: "Oldest first"
       )
 
-    report_links = Enum.map(reports, &format_discord_link/1)
+    report_links = for report <- reports, link = DiscordBridgeBot.report_link(report), do: link
 
     logs =
       Logging.list_audit_logs(
@@ -148,13 +148,6 @@ defmodule TeiserverWeb.Moderation.ActionController do
       url: conn.request_path
     )
     |> render("show.html")
-  end
-
-  @spec format_discord_link(Moderation.Report.t()) :: String.t()
-  def format_discord_link(report) do
-    channel = DiscordBridgeBot.get_channel_for_report_type(report.type)
-
-    "https://discord.com/channels/#{Communication.get_guild_id()}/#{channel}/#{report.discord_message_id}"
   end
 
   @spec new_with_user(Plug.Conn.t(), map()) :: Plug.Conn.t()

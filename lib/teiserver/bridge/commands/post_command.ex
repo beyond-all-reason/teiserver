@@ -101,13 +101,13 @@ defmodule Teiserver.Bridge.Commands.PostCommand do
               %{content: "No report with ID \"#{args.value}\" found", flags: @ephemeral}
 
             report ->
+              lines = DiscordBridgeBot.get_report_message(report)
+
               message =
-                DiscordBridgeBot.get_report_message(report)
-                |> List.delete_at(-1)
-                |> List.insert_at(
-                  -1,
-                  "**Original:** https://discord.com/channels/#{Communication.get_guild_id()}/#{DiscordBridgeBot.get_channel_for_report_type(report.type)}/#{report.discord_message_id}"
-                )
+                case DiscordBridgeBot.report_link(report) do
+                  nil -> lines
+                  link -> List.replace_at(lines, -1, "**Original:** #{link}")
+                end
                 |> Enum.join("\n")
 
               components = [
