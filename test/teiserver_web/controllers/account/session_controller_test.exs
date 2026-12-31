@@ -49,13 +49,28 @@ defmodule TeiserverWeb.Account.SessionControllerTest do
       assert get_session(conn, :pending_mfa_user_id) == user.id
     end
 
-    test "OTP check for user", %{conn: conn, user: user} do
+    test "successful OTP verification clears the challenge", %{conn: conn, user: user} do
       {_status, secret} = Account.get_or_generate_secret(user.id)
       Account.set_secret(user.id, secret)
+      conn = GeneralTestLib.login(conn, user.email)
+      assert redirected_to(conn) == ~p"/otp"
+      conn = get(conn, ~p"/otp")
+      assert html_response(conn, 200) =~ "One time code"
+
       otp = NimbleTOTP.verification_code(secret)
       conn = GeneralTestLib.login_opt(conn, user, otp)
 
       assert Plug.current_resource(conn).id == user.id
+      assert redirected_to(get(conn, ~p"/otp")) == ~p"/"
+      assert is_nil(get_session(conn, :pending_mfa_user_id))
+    end
+
+    test "signed-in users with stale MFA are redirected", %{conn: conn, user: user} do
+      conn = GeneralTestLib.login(conn, user.email)
+      conn = conn |> recycle() |> init_test_session(pending_mfa_user_id: user.id)
+
+      assert redirected_to(get(conn, ~p"/otp")) == ~p"/"
+      assert redirected_to(GeneralTestLib.login_opt(conn, user, "123456")) == ~p"/"
     end
   end
 
