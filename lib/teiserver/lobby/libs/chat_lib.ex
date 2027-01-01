@@ -30,9 +30,7 @@ defmodule Teiserver.Lobby.ChatLib do
 
         case command_parts do
           [command, "joinas" | _rest] when command in ["!cv", "!callvote"] ->
-            lobby_id
-            |> Battle.get_lobby_match_id()
-            |> Chat.joinas_vote(command, msg)
+            Chat.joinas_vote(lobby_id, command, msg)
 
           ["!joinas" | _rest] ->
             "!joinas spec"

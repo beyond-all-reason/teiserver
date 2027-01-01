@@ -5,7 +5,6 @@ defmodule Teiserver.Chat do
   alias Teiserver.Account
   alias Teiserver.Account.Auth
   alias Teiserver.Battle
-  alias Teiserver.Battle.Match
   alias Teiserver.Chat.BattleMessage
   alias Teiserver.Chat.DirectMessage
   alias Teiserver.Chat.LobbyMessage
@@ -17,6 +16,7 @@ defmodule Teiserver.Chat do
   alias Teiserver.Chat.SpringRoomMessage
   alias Teiserver.Chat.SpringRoomMessageLib
   alias Teiserver.Chat.WordLib
+  alias Teiserver.Data.Types, as: T
   alias Teiserver.Helper.QueryHelpers
   alias Teiserver.Repo
   import Ecto.Query, warn: false
@@ -577,9 +577,8 @@ defmodule Teiserver.Chat do
 
         case command_parts do
           [command, "joinas" | _rest] when command in ["!cv", "!callvote"] ->
-            to_id
-            |> Battle.get_match_id_from_userid()
-            |> joinas_vote(command, message)
+            lobby_id = Account.get_client_by_id(to_id)[:lobby_id]
+            joinas_vote(lobby_id, command, message)
 
           ["!joinas" | _rest] ->
             "!joinas spec"
@@ -594,16 +593,23 @@ defmodule Teiserver.Chat do
     send_direct_message(from_id, to_id, [message])
   end
 
-  # Lobby settings can change mid-game. Use the tags and bots recorded at match start.
-  @spec joinas_vote(Match.id() | nil, String.t(), String.t()) :: String.t()
-  def joinas_vote(match_id, command, message) do
-    match = match_id && Battle.get_match(match_id, select: [:tags, :bots, :finished])
+  # Allow voting for joinas if there are AIs in the lobby or the game is unranked.
+  @spec joinas_vote(T.lobby_id() | nil, String.t(), String.t()) :: String.t()
+  def joinas_vote(lobby_id, command, message) do
+    bots = lobby_id && Battle.get_bots(lobby_id)
 
-    case match do
-      %{finished: nil, tags: %{"game/modoptions/ranked_game" => "0"}} -> message
-      %{finished: nil, bots: bots} when map_size(bots) > 0 -> message
-      _other -> "#{command} joinas spec"
+    if bots && (map_size(bots) > 0 or unranked_game?(lobby_id)) do
+      message
+    else
+      "#{command} joinas spec"
     end
+  end
+
+  # Lobby settings can change mid-game. Use the ranked flag recorded at match start.
+  defp unranked_game?(lobby_id) do
+    match_id = Battle.get_lobby_match_id(lobby_id)
+    match = match_id && Battle.get_match(match_id, select: [:tags, :finished])
+    match?(%{finished: nil, tags: %{"game/modoptions/ranked_game" => "0"}}, match)
   end
 
   defp persist_bot_dm?(message) do

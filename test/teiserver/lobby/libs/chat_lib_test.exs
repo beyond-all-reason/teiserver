@@ -51,10 +51,9 @@ defmodule Teiserver.Lobby.Libs.ChatLibTest do
       assert_receive %{event: :received_direct_message, message_content: ["!cv joinas Player"]}
     end
 
-    test "keeps ranked games spectator-only after lobby changes", %{lobby_id: id} = ctx do
+    test "changing the ranked setting does not affect a running game", %{lobby_id: id} = ctx do
       Battle.start_match(id)
       Battle.set_modoption(id, "game/modoptions/ranked_game", "0")
-      Battle.add_bot_to_lobby(id, %{name: "Bot"})
 
       assert_vote(ctx, "!CV JoinAs Player", "!cv joinas spec")
       assert_vote(ctx, "!callvote joinas Player", "!callvote joinas spec")
@@ -67,7 +66,18 @@ defmodule Teiserver.Lobby.Libs.ChatLibTest do
       assert_vote(ctx, "!cv joinas Player", "!cv joinas Player")
     end
 
-    test "defaults to spectators without a running match", ctx do
+    test "checks the current lobby bots even after game start", %{lobby_id: id} = ctx do
+      Battle.start_match(id)
+      assert_vote(ctx, "!cv joinas Player", "!cv joinas spec")
+
+      Battle.add_bot_to_lobby(id, %{name: "Bot"})
+      assert_vote(ctx, "!cv joinas Player", "!cv joinas Player")
+
+      Battle.remove_bot(id, "Bot")
+      assert_vote(ctx, "!cv joinas Player", "!cv joinas spec")
+    end
+
+    test "defaults to spectators without bots or a running match", ctx do
       assert_vote(ctx, "!cv joinas Player", "!cv joinas spec")
     end
 
