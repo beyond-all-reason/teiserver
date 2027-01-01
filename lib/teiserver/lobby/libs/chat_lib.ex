@@ -19,11 +19,7 @@ defmodule Teiserver.Lobby.ChatLib do
   def say(_userid, "!specafk" <> _rest, _lobby_id), do: :ok
 
   def say(userid, msg, lobby_id) do
-    # Replace SPADS command (starting with !) with lowercase
-    # version to prevent bypassing with capitalised command names
-    # Ignore !# bot commands like !#JSONRPC
-    # Allow voting for joinas if there are AIs in the lobby,
-    # otherwise alias to spec
+    # Match SPADS commands case-insensitively, excluding !# bot commands.
     msg =
       if String.starts_with?(msg, "!") and !String.starts_with?(msg, "!#") do
         command_parts =
@@ -33,13 +29,10 @@ defmodule Teiserver.Lobby.ChatLib do
           |> String.split()
 
         case command_parts do
-          ["!cv", "joinas" | _rest] ->
-            has_ai = Battle.get_bots(lobby_id) |> Enum.any?()
-            if has_ai, do: msg, else: "!cv joinas spec"
-
-          ["!callvote", "joinas" | _rest] ->
-            has_ai = Battle.get_bots(lobby_id) |> Enum.any?()
-            if has_ai, do: msg, else: "!callvote joinas spec"
+          [command, "joinas" | _rest] when command in ["!cv", "!callvote"] ->
+            lobby_id
+            |> Battle.get_lobby_match_id()
+            |> Chat.joinas_vote(command, msg)
 
           ["!joinas" | _rest] ->
             "!joinas spec"
