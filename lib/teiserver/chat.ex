@@ -16,7 +16,7 @@ defmodule Teiserver.Chat do
   alias Teiserver.Chat.SpringRoomMessage
   alias Teiserver.Chat.SpringRoomMessageLib
   alias Teiserver.Chat.WordLib
-  alias Teiserver.Client
+  alias Teiserver.Data.Types, as: T
   alias Teiserver.Helper.QueryHelpers
   alias Teiserver.Repo
   import Ecto.Query, warn: false
@@ -566,11 +566,7 @@ defmodule Teiserver.Chat do
   def send_direct_message(_from_id, _to_id, nil), do: :ok
 
   def send_direct_message(from_id, to_id, message) do
-    # Replace SPADS command (starting with !) with lowercase
-    # version to prevent bypassing with capitalised command names
-    # Ignore !# bot commands like !#JSONRPC
-    # Allow voting for joinas if there are AIs in the
-    # recipient's lobby, otherwise alias to spec
+    # Match SPADS commands case-insensitively, excluding !# bot commands.
     message =
       if String.starts_with?(message, "!") and !String.starts_with?(message, "!#") do
         command_parts =
@@ -580,29 +576,9 @@ defmodule Teiserver.Chat do
           |> String.split()
 
         case command_parts do
-          ["!cv", "joinas" | _rest] ->
-            has_ai =
-              case Client.get_client_by_id(to_id) do
-                %{lobby_id: lobby_id} when not is_nil(lobby_id) ->
-                  Battle.get_bots(lobby_id) |> Enum.any?()
-
-                _client ->
-                  false
-              end
-
-            if has_ai, do: message, else: "!cv joinas spec"
-
-          ["!callvote", "joinas" | _rest] ->
-            has_ai =
-              case Client.get_client_by_id(to_id) do
-                %{lobby_id: lobby_id} when not is_nil(lobby_id) ->
-                  Battle.get_bots(lobby_id) |> Enum.any?()
-
-                _client ->
-                  false
-              end
-
-            if has_ai, do: message, else: "!callvote joinas spec"
+          [command, "joinas" | _rest] when command in ["!cv", "!callvote"] ->
+            lobby_id = Account.get_client_by_id(to_id)[:lobby_id]
+            joinas_vote(lobby_id, command, message)
 
           ["!joinas" | _rest] ->
             "!joinas spec"
@@ -615,6 +591,25 @@ defmodule Teiserver.Chat do
       end
 
     send_direct_message(from_id, to_id, [message])
+  end
+
+  # Allow voting for joinas if there are AIs in the lobby or the game is unranked.
+  @spec joinas_vote(T.lobby_id() | nil, String.t(), String.t()) :: String.t()
+  def joinas_vote(lobby_id, command, message) do
+    bots = lobby_id && Battle.get_bots(lobby_id)
+
+    if bots && (map_size(bots) > 0 or unranked_game?(lobby_id)) do
+      message
+    else
+      "#{command} joinas spec"
+    end
+  end
+
+  # Lobby settings can change mid-game. Use the ranked flag recorded at match start.
+  defp unranked_game?(lobby_id) do
+    match_id = Battle.get_lobby_match_id(lobby_id)
+    match = match_id && Battle.get_match(match_id, select: [:tags, :finished])
+    match?(%{finished: nil, tags: %{"game/modoptions/ranked_game" => "0"}}, match)
   end
 
   defp persist_bot_dm?(message) do
