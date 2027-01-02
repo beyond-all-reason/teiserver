@@ -390,16 +390,10 @@ defmodule Teiserver.OAuth do
 
   def refresh_token(token, opts) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
+    token = Repo.preload(token, [:application, :bot, :owner])
 
     with {:ok, _tok} <- check_expiry(token, now),
          :ok <- check_client_secret(token.application, opts[:client_secret]) do
-      token =
-        if Enum.all?([:application, :bot, :owner], &Ecto.assoc_loaded?(Map.get(token, &1))) do
-          token
-        else
-          TokenQueries.get_token(token.value)
-        end
-
       scopes = Keyword.get(opts, :scopes, token.scopes)
 
       refresh_attr = %{

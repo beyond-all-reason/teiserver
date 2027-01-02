@@ -1,6 +1,7 @@
 defmodule Teiserver.OAuth.TokenMigrationTest do
   alias Ecto.Adapters.SQL
   alias Ecto.Migrator
+  alias Teiserver.OAuth.TokenHash
   alias Teiserver.Repo
   alias Teiserver.Repo.Migrations.HashOauthTokens
 
@@ -10,7 +11,7 @@ defmodule Teiserver.OAuth.TokenMigrationTest do
     use Ecto.Repo, otp_app: :teiserver, adapter: Ecto.Adapters.Postgres
   end
 
-  test "migration and rollback preserve old and new credential values" do
+  test "migration preserves existing codes and tokens without storing their values" do
     schema = "oauth_migration_#{System.unique_integer([:positive])}"
 
     config =
@@ -42,14 +43,14 @@ defmodule Teiserver.OAuth.TokenMigrationTest do
         SQL.query!(MigrationRepo, """
         CREATE TABLE oauth_tokens (
           id serial PRIMARY KEY,
-          value text NOT NULL,
+          value varchar(255) NOT NULL,
           refresh_token_id integer REFERENCES oauth_tokens(id)
         )
         """)
 
         SQL.query!(
           MigrationRepo,
-          "CREATE TABLE oauth_codes (id serial PRIMARY KEY, value text NOT NULL)"
+          "CREATE TABLE oauth_codes (id serial PRIMARY KEY, value varchar(255) NOT NULL)"
         )
 
         SQL.query!(
@@ -60,6 +61,12 @@ defmodule Teiserver.OAuth.TokenMigrationTest do
         SQL.query!(
           MigrationRepo,
           "CREATE UNIQUE INDEX oauth_codes_value_index ON oauth_codes (value)"
+        )
+
+        # Exercise both the original schema and a database with draft columns.
+        SQL.query!(
+          MigrationRepo,
+          "ALTER TABLE oauth_codes ADD selector text, ADD hashed_verifier text"
         )
 
         %{rows: [[refresh_id]]} =
@@ -81,55 +88,52 @@ defmodule Teiserver.OAuth.TokenMigrationTest do
 
         unless Code.ensure_loaded?(HashOauthTokens) do
           Code.require_file(
-            "../../../priv/repo/migrations/20261219000000_hash_oauth_tokens.exs",
+            "../../../priv/repo/migrations/20270101000000_hash_oauth_tokens.exs",
             __DIR__
           )
         end
 
         assert :ok =
-                 Migrator.up(MigrationRepo, 20_261_219_000_000, HashOauthTokens, log: false)
+                 Migrator.up(MigrationRepo, 20_270_101_000_000, HashOauthTokens, log: false)
 
         for {table, id, value} <- [
               {"oauth_tokens", refresh_id, "existing-refresh"},
               {"oauth_tokens", access_id, "existing-access"},
               {"oauth_codes", code_id, "old.code"}
             ] do
-          assert %{rows: [[^value, nil, nil]]} =
-                   SQL.query!(
-                     MigrationRepo,
-                     "SELECT value, selector, hashed_verifier FROM #{table} WHERE id = $1",
-                     [id]
-                   )
+          %{rows: [[hash]]} =
+            SQL.query!(
+              MigrationRepo,
+              "SELECT value_hash FROM #{table} WHERE id = $1",
+              [id]
+            )
+
+          assert hash == TokenHash.hash_value(value)
         end
 
         for table <- ["oauth_tokens", "oauth_codes"] do
-          SQL.query!(MigrationRepo, "INSERT INTO #{table} (value) VALUES ($1)", ["old-writer"])
+          assert %{rows: [["value_hash", "bytea", "NO"]]} =
+                   SQL.query!(
+                     MigrationRepo,
+                     """
+                     SELECT column_name, data_type, is_nullable FROM information_schema.columns
+                     WHERE table_schema = $1 AND table_name = $2
+                       AND column_name IN ('value', 'selector', 'hashed_verifier', 'value_hash')
+                     """,
+                     [schema, table]
+                   )
 
-          SQL.query!(
-            MigrationRepo,
-            "INSERT INTO #{table} (value, selector, hashed_verifier) VALUES ($1, $2, $3)",
-            ["new-writer", "selector", "hash"]
-          )
+          assert %{rows: [[1]]} =
+                   SQL.query!(
+                     MigrationRepo,
+                     """
+                     SELECT count(*) FROM pg_indexes
+                     WHERE schemaname = $1 AND tablename = $2
+                       AND indexdef LIKE 'CREATE UNIQUE INDEX % (value_hash)'
+                     """,
+                     [schema, table]
+                   )
         end
-
-        assert :ok = Migrator.down(MigrationRepo, 20_261_219_000_000, HashOauthTokens, log: false)
-
-        for table <- ["oauth_tokens", "oauth_codes"], value <- ["old-writer", "new-writer"] do
-          assert %{rows: [[^value]]} =
-                   SQL.query!(MigrationRepo, "SELECT value FROM #{table} WHERE value = $1", [
-                     value
-                   ])
-        end
-
-        assert %{rows: [[2]]} =
-                 SQL.query!(
-                   MigrationRepo,
-                   """
-                   SELECT count(*) FROM pg_indexes
-                   WHERE schemaname = $1 AND indexname IN ('oauth_tokens_value_index', 'oauth_codes_value_index')
-                   """,
-                   [schema]
-                 )
 
         assert %{rows: [[^refresh_id]]} =
                  SQL.query!(
@@ -138,16 +142,9 @@ defmodule Teiserver.OAuth.TokenMigrationTest do
                    [access_id]
                  )
 
-        assert %{rows: [[0]]} =
-                 SQL.query!(
-                   MigrationRepo,
-                   """
-                   SELECT count(*) FROM information_schema.columns
-                   WHERE table_schema = $1 AND table_name IN ('oauth_tokens', 'oauth_codes')
-                     AND column_name IN ('selector', 'hashed_verifier')
-                   """,
-                   [schema]
-                 )
+        assert_raise Ecto.MigrationError, ~r/cannot be reversed/, fn ->
+          Migrator.down(MigrationRepo, 20_270_101_000_000, HashOauthTokens, log: false)
+        end
       after
         Supervisor.stop(repo)
       end

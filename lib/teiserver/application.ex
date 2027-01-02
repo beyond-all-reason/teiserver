@@ -7,7 +7,6 @@ defmodule Teiserver.Application do
   alias Phoenix.PubSub
   alias Teiserver.Helper.ObanLogger
   alias Teiserver.Logging
-  alias Teiserver.OAuth.Tasks.BackfillTokenHashes
   alias Teiserver.Plugins
   alias Teiserver.Repo
   alias Teiserver.Startup
@@ -43,7 +42,6 @@ defmodule Teiserver.Application do
         TeiserverWeb.Presence,
         {Teiserver.General.CacheClusterServer, name: Teiserver.General.CacheClusterServer},
         {Oban, Application.get_env(:teiserver, Oban, [])},
-        {Task, fn -> BackfillTokenHashes.enqueue() end},
 
         # libcluster
         {Cluster.Supervisor, libcluster_topology()},

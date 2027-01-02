@@ -12,9 +12,8 @@ defmodule Teiserver.OAuth.Code do
   use TeiserverWeb, :schema
 
   typed_schema "oauth_codes" do
-    field :value, :string, redact: true
-    field :selector, :string, redact: true
-    field :hashed_verifier, :string, redact: true
+    field :value, :string, redact: true, virtual: true
+    field :value_hash, :binary, redact: true
     belongs_to :owner, User, primary_key: true
     belongs_to :application, OAuth.Application, primary_key: true
     field :scopes, {:array, :string}
@@ -55,7 +54,7 @@ defmodule Teiserver.OAuth.Code do
     ])
     |> TokenHash.put_hash()
     |> validate_required([
-      :value,
+      :value_hash,
       :owner_id,
       :application_id,
       :scopes,

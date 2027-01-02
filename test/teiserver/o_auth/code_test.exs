@@ -59,7 +59,12 @@ defmodule Teiserver.OAuth.CodeTest do
 
   test "can get valid code", %{user: user, app: app} do
     assert {:ok, code, _attrs} = create_code(user, app)
-    assert {:ok, ^code} = OAuth.get_valid_code(code.value)
+    assert {:ok, stored_code} = OAuth.get_valid_code(code.value)
+    assert stored_code.id == code.id
+    assert stored_code.value == nil
+    assert stored_code.value_hash == :crypto.hash(:sha256, code.value)
+    assert {:error, :no_code} = OAuth.get_valid_code(stored_code.value_hash)
+    assert {:error, :no_code} = OAuth.get_valid_code(code.value <> "invalid")
     assert {:error, :no_code} = OAuth.get_valid_code(nil)
   end
 
@@ -259,7 +264,8 @@ defmodule Teiserver.OAuth.CodeTest do
     count = OAuth.delete_expired_codes()
     assert count == 1
     assert {:error, :no_code} = OAuth.get_valid_code(expired_code.value)
-    assert {:ok, ^valid_code} = OAuth.get_valid_code(valid_code.value)
+    assert {:ok, stored_code} = OAuth.get_valid_code(valid_code.value)
+    assert stored_code.id == valid_code.id
   end
 
   test "can pass custom time when deleting codes", %{user: user, app: app} do

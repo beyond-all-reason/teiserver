@@ -3,22 +3,14 @@ defmodule Teiserver.OAuth.TokenHash do
 
   alias Ecto.Changeset
 
-  @spec hash_value(String.t()) :: String.t()
-  def hash_value(value) do
-    :crypto.hash(:sha256, value) |> Base.encode16(case: :lower)
-  end
+  # Both codes and tokens are generated from 32 cryptographically random bytes.
+  @spec hash_value(String.t()) :: binary()
+  def hash_value(value), do: :crypto.hash(:sha256, value)
 
-  # During the compatibility release the existing value remains available to
-  # older nodes. A later release can use these hashes and remove the value.
-  @doc false
   def put_hash(changeset) do
     case Changeset.get_change(changeset, :value) do
       value when is_binary(value) and byte_size(value) > 0 ->
-        hash = hash_value(value)
-
-        changeset
-        |> Changeset.put_change(:selector, "legacy:" <> hash)
-        |> Changeset.put_change(:hashed_verifier, hash)
+        Changeset.put_change(changeset, :value_hash, hash_value(value))
 
       _value ->
         changeset

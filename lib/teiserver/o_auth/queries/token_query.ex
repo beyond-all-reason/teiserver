@@ -2,13 +2,14 @@ defmodule Teiserver.OAuth.TokenQueries do
   @moduledoc false
   alias Teiserver.OAuth.Application
   alias Teiserver.OAuth.Token
+  alias Teiserver.OAuth.TokenHash
   use TeiserverWeb, :queries
 
   @doc """
   Return the db object corresponding to the given token.
   This doesn't validate anything, use the context function instead
   """
-  def get_token(nil), do: nil
+  def get_token(value) when not is_binary(value) or value == "", do: nil
 
   def get_token(value) do
     base_query()
@@ -24,7 +25,7 @@ defmodule Teiserver.OAuth.TokenQueries do
 
   def where_token(query, value) do
     from e in query,
-      where: e.value == ^value
+      where: e.value_hash == ^TokenHash.hash_value(value)
   end
 
   def where_app_ids(query, app_ids) do
