@@ -2,6 +2,7 @@ defmodule Teiserver.OAuth.CodeQueries do
   @moduledoc false
   alias Teiserver.OAuth.Application
   alias Teiserver.OAuth.Code
+  alias Teiserver.OAuth.TokenHash
   use TeiserverWeb, :queries
 
   @doc """
@@ -9,7 +10,7 @@ defmodule Teiserver.OAuth.CodeQueries do
   This doesn't validate anything, use the context function instead
   """
   @spec get_code(String.t() | nil) :: Code.t() | nil
-  def get_code(nil), do: nil
+  def get_code(value) when not is_binary(value) or value == "", do: nil
 
   def get_code(code) do
     base_query() |> where_code(code) |> preload(:owner) |> preload(:application) |> Repo.one()
@@ -21,7 +22,7 @@ defmodule Teiserver.OAuth.CodeQueries do
 
   def where_code(query, value) do
     from e in query,
-      where: e.value == ^value
+      where: e.value_hash == ^TokenHash.hash_value(value)
   end
 
   def where_app_ids(query, app_ids) do

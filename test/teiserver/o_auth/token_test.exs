@@ -62,9 +62,17 @@ defmodule Teiserver.OAuth.TokenTest do
 
   test "can get valid token", %{user: user, app: app} do
     assert {:ok, new_token} = OAuth.create_token(user, app, scopes: app.scopes)
+    assert is_binary(new_token.value) and new_token.value != ""
     assert {:ok, token} = OAuth.get_valid_token(new_token.value)
     assert {:error, :no_token} = OAuth.get_valid_token(nil)
+    assert {:error, :no_token} = OAuth.get_valid_token(new_token.value <> "invalid")
     assert token.id == new_token.id
+    assert token.value == nil
+    assert token.refresh_token.value == nil
+    assert token.value_hash == :crypto.hash(:sha256, new_token.value)
+    assert token.refresh_token.value_hash == :crypto.hash(:sha256, new_token.refresh_token.value)
+    assert {:error, :no_token} = OAuth.get_valid_token(token.value_hash)
+    assert {:error, :no_token} = OAuth.get_valid_token(token.refresh_token.value_hash)
     assert Ecto.assoc_loaded?(token.application)
   end
 

@@ -5,11 +5,13 @@ defmodule Teiserver.OAuth.Token do
   alias Teiserver.Account
   alias Teiserver.OAuth
   alias Teiserver.OAuth.Libs.ScopeLib
+  alias Teiserver.OAuth.TokenHash
 
   use TeiserverWeb, :schema
 
   typed_schema "oauth_tokens" do
-    field :value, :string, redact: true
+    field :value, :string, redact: true, virtual: true
+    field :value_hash, :binary, redact: true
     belongs_to :owner, Teiserver.Account.User
     belongs_to :application, OAuth.Application, primary_key: true
     field :scopes, {:array, :string}
@@ -40,7 +42,14 @@ defmodule Teiserver.OAuth.Token do
       :bot_id
     ])
     |> cast_assoc(:refresh_token)
-    |> validate_required([:value, :application_id, :scopes, :expires_at, :type])
+    |> TokenHash.put_hash()
+    |> validate_required([
+      :value_hash,
+      :application_id,
+      :scopes,
+      :expires_at,
+      :type
+    ])
     |> Changeset.validate_subset(:scopes, attrs.original_scopes)
     |> Changeset.validate_change(:scopes, fn :scopes, scopes ->
       with owner when not is_nil(owner) <- get_owner(token, attrs),
